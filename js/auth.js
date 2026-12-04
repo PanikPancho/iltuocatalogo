@@ -1,221 +1,279 @@
-// ============================================================================
-// BLOCCO 2 – AUTENTICAZIONE SUPABASE, RUOLI & REGISTRAZIONE AGENZIA
-// Dipendenze: js/supabase-client.js (window.sbClient, mapSupabaseErrorToItalian)
-// ============================================================================
+// js/auth.js
+// Autenticazione unificata, registrazione agenzia, controllo ruoli e stato account
 
-window.currentAuthContext = {
-  user: null,
-  profile: null,
-  agency: null
-};
+(function () {
+  const ALLOWED_ROLES = ['agency_admin', 'agent', 'warehouse'];
 
-/**
- * Carica il profilo (public.profiles) e l'agenzia collegata (public.agencies),
- * bloccando l'accesso se l'utente è disattivato o l'agenzia è suspended.
- */
-async function loadAndValidateUserContext(user) {
-  if (!window.sbClient || !user) return null;
+  async function ensureAgencyAndProfileForUser(sb, user, meta = {}) {
+    if (!user || !user.id) {
+      throw new Error('Utente non valido.');
+    }
 
-  const { data: profile, error: profError } = await window.sbClient
-    .from('profiles')
-    .select('id, agency_id, full_name, email, role, is_active')
-    .eq('id', user.id)
-    .single();
+    const { data: existingProfile, error: profSelectError } = await sb
+      .from('profiles')
+      .select('id, agency_id, full_name, email, role, is_active, phone, whatsapp, assigned_brands, assigned_sectors, assigned_zones')
+      .eq('id', user.id)
+      .maybeSingle();
 
-  if (profError || !profile) {
-    await window.sbClient.auth.signOut();
-    throw new Error('Profilo utente non trovato nel database.');
-  }
+    if (profSelectError) {
+      throw new Error(
+        'Errore durante la lettura del profilo: ' +
+          (window.translateSupabaseError ? window.translateSupabaseError(profSelectError) : profSelectError.message)
+      );
+    }
 
-  if (!profile.is_active) {
-    await window.sbClient.auth.signOut();
-    throw new Error('Il tuo account è stato disattivato dall’amministratore.');
-  }
+    if (existingProfile && existingProfile.agency_id) {
+      return existingProfile;
+    }
 
-  const allowedAppRoles = ['agency_admin', 'agent', 'warehouse'];
-  if (!allowedAppRoles.includes(profile.role)) {
-    await window.sbClient.auth.signOut();
-    throw new Error('Questo account non è abilitato all’accesso nel portale operativo.');
-  }
+    const email = (meta.email || user.email || '').trim().toLowerCase();
+    const agencyName =
+      (meta.agencyName || user.user_metadata?.agency_name || '').trim() ||
+      (email ? `Agenzia ${email.split('@')[0]}` : 'Nuova Agenzia');
+    const vatNumber = ((meta.vatNumber || user.user_metadata?.vat_number || '') + '').trim().toUpperCase() || null;
+    const fullName =
+      (meta.fullName || user.user_metadata?.full_name || '').trim() ||
+      (email ? email.split('@')[0] : 'Referente Agenzia');
 
-  let agency = null;
-  if (profile.agency_id) {
-    const { data: agData, error: agError } = await window.sbClient
+    const { data: agencyRow, error: agencyError } = await sb
       .from('agencies')
-      .select('*')
-      .eq('id', profile.agency_id)
+      .insert({
+        name: agencyName,
+        vat_number: vatNumber,
+        admin_email: email,
+        orders_email: email,
+        status: 'active'
+      })
+      .select('id')
       .single();
 
-    if (agError || !agData) {
-      await window.sbClient.auth.signOut();
-      throw new Error('Agenzia associata non trovata.');
+    if (agencyError) {
+      throw new Error(
+        'Impossibile creare l’agenzia nel database: ' +
+          (window.translateSupabaseError ? window.translateSupabaseError(agencyError) : agencyError.message)
+      );
     }
 
-    if (agData.status === 'suspended') {
-      await window.sbClient.auth.signOut();
-      throw new Error('L’account dell’agenzia è attualmente sospeso. Contatta il supporto.');
+    const { data: profileRow, error: profileError } = await sb
+      .from('profiles')
+      .upsert(
+        {
+          id: user.id,
+          agency_id: agencyRow.id,
+          full_name: fullName,
+          email,
+          role: 'agency_admin',
+          is_active: true
+        },
+        { onConflict: 'id' }
+      )
+      .select('id, agency_id, full_name, email, role, is_active, phone, whatsapp, assigned_brands, assigned_sectors, assigned_zones')
+      .single();
+
+    if (profileError) {
+      throw new Error(
+        'Impossibile creare il profilo utente nel database: ' +
+          (window.translateSupabaseError ? window.translateSupabaseError(profileError) : profileError.message)
+      );
     }
 
-    agency = agData;
+    return profileRow;
   }
 
-  window.currentAuthContext = { user, profile, agency };
-  return window.currentAuthContext;
-}
+  async function registerNewAgency({ agencyName, vatNumber, fullName, email, password, address, phone }) {
+    const sb = window.getSupabaseClient();
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const cleanAgencyName = (agencyName || '').trim();
+    const cleanVat = (vatNumber || '').trim().toUpperCase();
+    const cleanFullName = (fullName || '').trim();
 
-/**
- * Effettua il login con email e password su Supabase Auth.
- * Restituisce { user, profile, agency } se autorizzato.
- */
-async function loginPortalUser(email, password) {
-  if (!window.sbClient) {
-    throw new Error('Client Supabase non inizializzato.');
-  }
+    if (!cleanAgencyName || !cleanFullName || !cleanEmail || !password) {
+      throw new Error('Compila tutti i campi obbligatori per registrare l’agenzia.');
+    }
 
-  const { data, error } = await window.sbClient.auth.signInWithPassword({
-    email: String(email || '').trim(),
-    password: String(password || '')
-  });
+    const { data: authData, error: authError } = await sb.auth.signUp({
+      email: cleanEmail,
+      password,
+      options: {
+        data: {
+          role: 'agency_admin',
+          agency_name: cleanAgencyName,
+          vat_number: cleanVat,
+          full_name: cleanFullName,
+          address: (address || '').trim() || null,
+          phone: (phone || '').trim() || null
+        }
+      }
+    });
 
-  if (error) {
-    throw new Error(mapSupabaseErrorToItalian(error));
-  }
+    if (authError) {
+      throw new Error(
+        window.translateSupabaseError ? window.translateSupabaseError(authError) : authError.message
+      );
+    }
 
-  return await loadAndValidateUserContext(data.user);
-}
+    const user = authData && authData.user ? authData.user : null;
+    if (!user) {
+      throw new Error('Registrazione non completata: utente non restituito da Supabase Auth.');
+    }
 
-/**
- * Registra una nuova agenzia + account amministratore (agency_admin).
- * @param {Object} params
- * @param {string} params.agencyName
- * @param {string} [params.vatNumber]
- * @param {string} [params.address]
- * @param {string} [params.phone]
- * @param {string} params.fullName
- * @param {string} params.email
- * @param {string} params.password
- */
-async function registerNewAgencyAccount({
-  agencyName,
-  vatNumber = null,
-  address = null,
-  phone = null,
-  fullName,
-  email,
-  password
-}) {
-  if (!window.sbClient) {
-    throw new Error('Client Supabase non inizializzato.');
-  }
+    if (authData.session) {
+      await ensureAgencyAndProfileForUser(sb, user, {
+        agencyName: cleanAgencyName,
+        vatNumber: cleanVat,
+        fullName: cleanFullName,
+        email: cleanEmail
+      });
 
-  const cleanEmail = String(email || '').trim();
-  const cleanAgencyName = String(agencyName || '').trim();
-  const cleanFullName = String(fullName || '').trim();
-  const cleanVat = vatNumber ? String(vatNumber).trim().toUpperCase() : null;
-
-  // 1. Crea utente in Supabase Auth
-  const { data: signUpData, error: signUpError } = await window.sbClient.auth.signUp({
-    email: cleanEmail,
-    password: String(password || ''),
-    options: {
-      data: {
-        full_name: cleanFullName,
-        agency_name: cleanAgencyName,
-        vat_number: cleanVat,
-        role: 'agency_admin'
+      if (address || phone) {
+        const { data: prof } = await sb.from('profiles').select('agency_id').eq('id', user.id).maybeSingle();
+        if (prof && prof.agency_id) {
+          await sb
+            .from('agencies')
+            .update({
+              address: (address || '').trim() || null,
+              phone: (phone || '').trim() || null
+            })
+            .eq('id', prof.agency_id);
+        }
       }
     }
-  });
 
-  if (signUpError) {
-    throw new Error(mapSupabaseErrorToItalian(signUpError));
-  }
-
-  const newUser = signUpData?.user;
-  if (!newUser) {
-    throw new Error('Registrazione non completata. Riprova.');
-  }
-
-  // Se la conferma email è attiva su Supabase, signUpData.session è null
-  if (!signUpData.session) {
     return {
-      requiresEmailConfirmation: true,
-      user: newUser,
-      profile: null,
-      agency: null
+      user,
+      requiresEmailConfirmation: !authData.session
     };
   }
 
-  // 2. Crea il record in public.agencies con i nuovi campi
-  const { data: createdAgency, error: agInsertError } = await window.sbClient
-    .from('agencies')
-    .insert({
-      name: cleanAgencyName,
-      vat_number: cleanVat,
-      address: address ? String(address).trim() : null,
-      phone: phone ? String(phone).trim() : null,
-      contact_email: cleanEmail,
-      status: 'trial',
-      max_agents: 5,
-      max_catalogs: 10,
-      can_order_default: true
-    })
-    .select('*')
-    .single();
+  async function loginUser(email, password) {
+    const sb = window.getSupabaseClient();
+    const cleanEmail = (email || '').trim().toLowerCase();
 
-  if (agInsertError) {
-    throw new Error(mapSupabaseErrorToItalian(agInsertError));
-  }
-
-  // 3. Crea o aggiorna il profilo in public.profiles con ruolo agency_admin
-  const { error: profUpsertError } = await window.sbClient
-    .from('profiles')
-    .upsert({
-      id: newUser.id,
-      agency_id: createdAgency.id,
-      full_name: cleanFullName,
+    const { data: authData, error: authError } = await sb.auth.signInWithPassword({
       email: cleanEmail,
-      role: 'agency_admin',
-      is_active: true
+      password
     });
 
-  if (profUpsertError) {
-    throw new Error(mapSupabaseErrorToItalian(profUpsertError));
+    if (authError) {
+      throw new Error(
+        window.translateSupabaseError ? window.translateSupabaseError(authError) : authError.message
+      );
+    }
+
+    const user = authData && authData.user ? authData.user : null;
+    if (!user) {
+      throw new Error('Sessione non valida dopo l’accesso.');
+    }
+
+    const profile = await ensureAgencyAndProfileForUser(sb, user, { email: cleanEmail });
+
+    if (!ALLOWED_ROLES.includes(profile.role)) {
+      await sb.auth.signOut();
+      throw new Error('Ruolo account non autorizzato per questo portale.');
+    }
+
+    if (profile.is_active === false) {
+      await sb.auth.signOut();
+      throw new Error('Questo account è stato sospeso o disattivato dall’agenzia.');
+    }
+
+    const { data: agency, error: agencyError } = await sb
+      .from('agencies')
+      .select('id, name, vat_number, address, phone, admin_email, orders_email, status, created_at')
+      .eq('id', profile.agency_id)
+      .single();
+
+    if (agencyError || !agency) {
+      await sb.auth.signOut();
+      throw new Error('Agenzia associata al profilo non trovata nel database.');
+    }
+
+    if (agency.status && agency.status !== 'active') {
+      await sb.auth.signOut();
+      throw new Error('L’agenzia associata a questo account non è attualmente attiva.');
+    }
+
+    const context = {
+      user,
+      profile,
+      agency,
+      role: profile.role
+    };
+
+    window.currentAuthContext = context;
+    return context;
   }
 
-  const context = await loadAndValidateUserContext(newUser);
-  return {
-    requiresEmailConfirmation: false,
-    ...context
+  async function getCurrentSessionContext() {
+    const sb = window.getSupabaseClient();
+    const { data, error } = await sb.auth.getSession();
+
+    if (error || !data || !data.session || !data.session.user) {
+      window.currentAuthContext = null;
+      return null;
+    }
+
+    const user = data.session.user;
+    const profile = await ensureAgencyAndProfileForUser(sb, user, { email: user.email });
+
+    if (!ALLOWED_ROLES.includes(profile.role) || profile.is_active === false) {
+      window.currentAuthContext = null;
+      return null;
+    }
+
+    const { data: agency } = await sb
+      .from('agencies')
+      .select('id, name, vat_number, address, phone, admin_email, orders_email, status, created_at')
+      .eq('id', profile.agency_id)
+      .maybeSingle();
+
+    if (!agency || (agency.status && agency.status !== 'active')) {
+      window.currentAuthContext = null;
+      return null;
+    }
+
+    const context = {
+      user,
+      profile,
+      agency,
+      role: profile.role
+    };
+
+    window.currentAuthContext = context;
+    return context;
+  }
+
+  async function logoutUser() {
+    const sb = window.getSupabaseClient();
+    const { error } = await sb.auth.signOut();
+    window.currentAuthContext = null;
+    if (error) {
+      throw new Error(
+        window.translateSupabaseError ? window.translateSupabaseError(error) : error.message
+      );
+    }
+  }
+
+  async function sendPasswordResetEmail(email) {
+    const sb = window.getSupabaseClient();
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const { error } = await sb.auth.resetPasswordForEmail(cleanEmail, {
+      redirectTo: window.location.origin + window.location.pathname
+    });
+
+    if (error) {
+      throw new Error(
+        window.translateSupabaseError ? window.translateSupabaseError(error) : error.message
+      );
+    }
+  }
+
+  window.authModule = {
+    registerNewAgency,
+    ensureAgencyAndProfileForUser,
+    loginUser,
+    getCurrentSessionContext,
+    logoutUser,
+    sendPasswordResetEmail
   };
-}
-
-/**
- * Ripristina automaticamente la sessione attiva al ricaricamento della pagina.
- */
-async function restorePortalSession() {
-  if (!window.sbClient) return null;
-
-  const { data: { session } } = await window.sbClient.auth.getSession();
-  if (!session?.user) {
-    window.currentAuthContext = { user: null, profile: null, agency: null };
-    return null;
-  }
-
-  try {
-    return await loadAndValidateUserContext(session.user);
-  } catch (_) {
-    window.currentAuthContext = { user: null, profile: null, agency: null };
-    return null;
-  }
-}
-
-/**
- * Disconnette l'utente corrente.
- */
-async function logoutPortalUser() {
-  if (window.sbClient) {
-    await window.sbClient.auth.signOut().catch(() => {});
-  }
-  window.currentAuthContext = { user: null, profile: null, agency: null };
-}
+})();
