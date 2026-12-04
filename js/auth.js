@@ -88,11 +88,22 @@ async function loginPortalUser(email, password) {
  * Registra una nuova agenzia + account amministratore (agency_admin).
  * @param {Object} params
  * @param {string} params.agencyName
+ * @param {string} [params.vatNumber]
+ * @param {string} [params.address]
+ * @param {string} [params.phone]
  * @param {string} params.fullName
  * @param {string} params.email
  * @param {string} params.password
  */
-async function registerNewAgencyAccount({ agencyName, fullName, email, password }) {
+async function registerNewAgencyAccount({
+  agencyName,
+  vatNumber = null,
+  address = null,
+  phone = null,
+  fullName,
+  email,
+  password
+}) {
   if (!window.sbClient) {
     throw new Error('Client Supabase non inizializzato.');
   }
@@ -100,6 +111,7 @@ async function registerNewAgencyAccount({ agencyName, fullName, email, password 
   const cleanEmail = String(email || '').trim();
   const cleanAgencyName = String(agencyName || '').trim();
   const cleanFullName = String(fullName || '').trim();
+  const cleanVat = vatNumber ? String(vatNumber).trim().toUpperCase() : null;
 
   // 1. Crea utente in Supabase Auth
   const { data: signUpData, error: signUpError } = await window.sbClient.auth.signUp({
@@ -109,6 +121,7 @@ async function registerNewAgencyAccount({ agencyName, fullName, email, password 
       data: {
         full_name: cleanFullName,
         agency_name: cleanAgencyName,
+        vat_number: cleanVat,
         role: 'agency_admin'
       }
     }
@@ -133,11 +146,14 @@ async function registerNewAgencyAccount({ agencyName, fullName, email, password 
     };
   }
 
-  // 2. Crea il record in public.agencies
+  // 2. Crea il record in public.agencies con i nuovi campi
   const { data: createdAgency, error: agInsertError } = await window.sbClient
     .from('agencies')
     .insert({
       name: cleanAgencyName,
+      vat_number: cleanVat,
+      address: address ? String(address).trim() : null,
+      phone: phone ? String(phone).trim() : null,
       contact_email: cleanEmail,
       status: 'trial',
       max_agents: 5,
