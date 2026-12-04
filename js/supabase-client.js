@@ -1,8 +1,8 @@
 // ============================================================================
 // CONFIGURAZIONE CLIENT SUPABASE (SOLO CHIAVE PUBBLICA ANON)
 // ============================================================================
-const SUPABASE_URL = 'https://TUO-PROJECT-ID.supabase.co';
-const SUPABASE_ANON_KEY = 'LA-TUA-CHIAVE-PUBBLICA-ANON';
+const SUPABASE_URL = 'https://ihqoubopflylalkdrllv.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_Jl4QEtIGe3WeSrZNzAaG4w_o_Zp1JdB';
 
 window.sbClient = window.supabase
   ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
