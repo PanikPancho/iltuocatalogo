@@ -1,1 +1,1903 @@
+// ============================================================================
+// LOGICA APPLICATIVA PRINCIPALE – EDUCALOGO B2B 2026 (COLLEGATA A SUPABASE)
+// Dipendenze: js/supabase-client.js, js/tracking.js, js/auth.js, js/backend.js, js/catalog.js
+// ============================================================================
 
+const REMEMBER_KEY = 'educatalogo_b2b_remember_v1';
+const DEFAULT_SECTORS = ['Primaria', 'SS1', 'SS2', 'Università'];
+const DEFAULT_TYPES = [
+  { name: 'Scolastica', orderable: false },
+  { name: 'Parascolastica', orderable: true },
+  { name: 'Vacanze', orderable: true },
+  { name: 'INVALSI', orderable: false }
+];
+const ORDER_STATUSES = ['Nuovo', 'In preparazione', 'Completato', 'Annullato'];
+const DB_TO_UI_STATUS = {
+  new: 'Nuovo',
+  processing: 'In preparazione',
+  completed: 'Completato',
+  cancelled: 'Annullato'
+};
+const UI_TO_DB_STATUS = {
+  'Nuovo': 'new',
+  'In preparazione': 'processing',
+  'Completato': 'completed',
+  'Annullato': 'cancelled'
+};
+
+let appState = {
+  agencies: [],
+  session: null,
+  pendingAgencyId: null
+};
+
+let backendActiveTab = 'catalog';
+let isAdminCatalogPreview = false;
+let catalogSelectedSector = 'Tutti';
+let catalogSelectedType = 'Tutte';
+let catalogSelectedBrand = 'Tutti';
+let activeDetailProductId = null;
+let activeDetailSlideIdx = 0;
+let pendingOrderPhotoDataUrl = '';
+let activeCsvMode = 'products';
+
+// Stato temporaneo editor carosello prodotto
+let editorProductCovers = [];
+let editorCarouselIndex = 0;
+
+// Stato drag touch riordino prodotti
+let touchDragProductId = null;
+
+function showToast(msg) {
+  const box = document.getElementById('toast-box');
+  if (!box) return;
+  box.textContent = msg;
+  box.classList.remove('hidden');
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => box.classList.add('hidden'), 3200);
+}
+
+function getCurrentAgency() {
+  if (!appState.agencies.length) {
+    return {
+      id: null,
+      name: 'Agenzia',
+      piva: '',
+      adminName: '',
+      adminEmail: '',
+      ordersEmail: '',
+      warehouseAccount: null,
+      activeCatalogId: null,
+      sectorCategories: [...DEFAULT_SECTORS],
+      productTypes: JSON.parse(JSON.stringify(DEFAULT_TYPES)),
+      catalogs: [],
+      agents: [],
+      orders: [],
+      ratings: []
+    };
+  }
+  if (!appState.session) return appState.agencies[0];
+  return appState.agencies.find(a => a.id === appState.session.agencyId) || appState.agencies[0];
+}
+
+function getActiveCatalog(agency, catalogId) {
+  const ag = agency || getCurrentAgency();
+  if (!ag.catalogs || !ag.catalogs.length) return null;
+  return ag.catalogs.find(c => c.id === (catalogId || ag.activeCatalogId)) || ag.catalogs[0];
+}
+
+function isProductTypeOrderable(ag, typeName) {
+  const found = (ag.productTypes || []).find(t => t.name.toLowerCase() === String(typeName || '').toLowerCase());
+  return found ? Boolean(found.orderable) : true;
+}
+
+/* =====================================================================
+   SINCRONIZZAZIONE SUPABASE -> APPSTATE UI
+===================================================================== */
+function mapWorkspaceToUiAgency(ws, prevActiveCatalogId = null) {
+  const agRow = ws.agency || {};
+  const team = ws.teamProfiles || [];
+  const adminProf = team.find(p => p.role === 'agency_admin') || window.currentAuthContext?.profile || {};
+  const whProf = team.find(p => p.role === 'warehouse') || null;
+  const agentProfs = team.filter(p => p.role === 'agent');
+
+  const catalogs = (ws.catalogs || []).map(c => {
+    const prods = (ws.products || [])
+      .filter(p => p.catalog_id === c.id)
+      .map(p => {
+        const specs = p.specs && typeof p.specs === 'object' ? p.specs : {};
+        return {
+          id: p.id,
+          isbn: specs.isbn || p.price_label || '',
+          brand: specs.brand || '',
+          title: p.title,
+          sectorCategory: specs.sectorCategory || c.sector_category || 'Primaria',
+          productType: p.product_type || 'Scolastica',
+          classes: specs.classes || '',
+          authors: specs.authors || p.subtitle || '',
+          description: p.description || '',
+          covers: Array.isArray(p.images) ? p.images : [],
+          sortOrder: p.sort_order ?? 0,
+          orderEnabled: Boolean(p.order_enabled)
+        };
+      });
+
+    return {
+      id: c.id,
+      name: c.title,
+      sectorCategory: c.sector_category || 'Primaria',
+      isPublished: Boolean(c.is_published),
+      publicSlug: c.public_slug || '',
+      products: prods
+    };
+  });
+
+  const sectorSet = new Set(DEFAULT_SECTORS);
+  catalogs.forEach(c => {
+    if (c.sectorCategory) sectorSet.add(c.sectorCategory);
+    c.products.forEach(p => { if (p.sectorCategory) sectorSet.add(p.sectorCategory); });
+  });
+
+  const typeMap = new Map(DEFAULT_TYPES.map(t => [t.name.toLowerCase(), { ...t }]));
+  catalogs.forEach(c => {
+    c.products.forEach(p => {
+      if (p.productType) {
+        const key = p.productType.toLowerCase();
+        if (!typeMap.has(key)) {
+          typeMap.set(key, { name: p.productType, orderable: Boolean(p.orderEnabled) });
+        } else if (p.orderEnabled) {
+          typeMap.get(key).orderable = true;
+        }
+      }
+    });
+  });
+
+  const productById = new Map();
+  catalogs.forEach(c => c.products.forEach(p => productById.set(p.id, p)));
+  const agentNameById = new Map(agentProfs.map(a => [a.id, a.full_name || a.email]));
+
+  const orders = (ws.orders || []).map(o => {
+    const prod = productById.get(o.product_id);
+    const dt = o.created_at ? new Date(o.created_at) : new Date();
+    const createdAt = dt.toLocaleDateString('it-IT') + ' ' + dt.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+    const isoDate = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    let parsedNotes = {};
+    try {
+      if (o.notes && o.notes.startsWith('{')) parsedNotes = JSON.parse(o.notes);
+    } catch (_) {}
+
+    return {
+      id: o.id,
+      createdAt,
+      isoDate,
+      productId: o.product_id,
+      isbn: prod?.isbn || '',
+      title: prod?.title || `Prodotto #${o.product_id}`,
+      cover: (prod?.covers && prod.covers[0]) || 'https://placehold.co/120x160/E5E5EA/636366?text=Libro',
+      photo: parsedNotes.photo || '',
+      qty: Number(o.quantity || 1),
+      teacher: o.customer_name || '',
+      school: parsedNotes.school || o.customer_contact || '',
+      comune: parsedNotes.comune || '',
+      agentName: (o.agent_id && agentNameById.get(o.agent_id)) || 'Agenzia',
+      status: DB_TO_UI_STATUS[o.status] || 'Nuovo'
+    };
+  });
+
+  const activeCatalogId = catalogs.some(c => c.id === prevActiveCatalogId)
+    ? prevActiveCatalogId
+    : (catalogs[0]?.id || null);
+
+  return {
+    id: agRow.id,
+    name: agRow.name || 'Agenzia',
+    piva: '',
+    adminName: adminProf.full_name || agRow.name || '',
+    adminEmail: adminProf.email || agRow.contact_email || '',
+    ordersEmail: agRow.contact_email || adminProf.email || '',
+    emailVerified: true,
+    warehouseAccount: whProf
+      ? { id: whProf.id, name: whProf.full_name || 'Magazzino', email: whProf.email, password: '••••••••', isActive: whProf.is_active }
+      : null,
+    activeCatalogId,
+    sectorCategories: Array.from(sectorSet),
+    productTypes: Array.from(typeMap.values()),
+    catalogs,
+    agents: agentProfs.map(a => ({
+      id: a.id,
+      name: a.full_name || a.email,
+      email: a.email,
+      password: '••••••••',
+      phone: '',
+      whatsapp: '',
+      brands: [],
+      categories: [],
+      zones: [],
+      isActive: Boolean(a.is_active)
+    })),
+    orders,
+    ratings: []
+  };
+}
+
+async function syncWorkspaceIntoAppState() {
+  const prevId = getCurrentAgency()?.activeCatalogId || null;
+  const ws = await loadAgencyWorkspaceData();
+  const mapped = mapWorkspaceToUiAgency(ws, prevId);
+  appState.agencies = [mapped];
+  return mapped;
+}
+
+/* =====================================================================
+   1. AUTH UNIFICATO, RICORDAMI & REGISTRAZIONE AGENZIA SU SUPABASE
+===================================================================== */
+function switchAuthTab(tab) {
+  const isLogin = tab === 'login';
+  document.getElementById('auth-login-form').classList.toggle('hidden', !isLogin);
+  document.getElementById('auth-register-form').classList.toggle('hidden', isLogin);
+  document.getElementById('auth-verify-box').classList.add('hidden');
+
+  document.getElementById('auth-tab-login').className = isLogin
+    ? 'py-2.5 rounded-xl text-xs font-extrabold transition bg-white text-ios-ink shadow-2xs'
+    : 'py-2.5 rounded-xl text-xs font-extrabold transition text-ios-muted hover:text-ios-ink';
+  document.getElementById('auth-tab-register').className = !isLogin
+    ? 'py-2.5 rounded-xl text-xs font-extrabold transition bg-white text-ios-ink shadow-2xs'
+    : 'py-2.5 rounded-xl text-xs font-extrabold transition text-ios-muted hover:text-ios-ink';
+}
+
+function loadRememberedCredentials() {
+  try {
+    const raw = localStorage.getItem(REMEMBER_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (data && data.email) {
+      document.getElementById('login-email').value = data.email;
+      document.getElementById('login-remember').checked = true;
+    }
+  } catch (e) {}
+}
+
+function saveRememberedCredentials(email, remember) {
+  try {
+    if (remember) {
+      localStorage.setItem(REMEMBER_KEY, JSON.stringify({ email }));
+    } else {
+      localStorage.removeItem(REMEMBER_KEY);
+    }
+  } catch (e) {}
+}
+
+async function handleLoginSubmit(e) {
+  e.preventDefault();
+  const btn = document.getElementById('btn-auth-login-submit');
+  const email = document.getElementById('login-email').value.trim();
+  const password = document.getElementById('login-password').value;
+  const remember = document.getElementById('login-remember').checked;
+
+  await runGuardedAction(btn, async () => {
+    try {
+      const ctx = await loginPortalUser(email, password);
+      saveRememberedCredentials(email, remember);
+
+      const uiRole = ctx.profile.role === 'agency_admin' ? 'admin' : ctx.profile.role;
+      appState.session = {
+        role: uiRole,
+        agencyId: ctx.profile.agency_id,
+        agentId: uiRole === 'agent' ? ctx.profile.id : null
+      };
+
+      await syncWorkspaceIntoAppState();
+      isAdminCatalogPreview = false;
+
+      if (uiRole === 'agent') {
+        openCatalogScreen();
+      } else {
+        openBackendScreen();
+      }
+    } catch (err) {
+      showToast(err.message || 'Errore durante l’accesso');
+    }
+  }, 'Accesso in corso...');
+}
+
+function openPasswordRecoveryModal() {
+  document.getElementById('rec-email').value = document.getElementById('login-email').value || '';
+  document.getElementById('rec-new-password').value = '';
+  document.getElementById('modal-password-recovery').classList.remove('hidden');
+}
+
+async function handlePasswordRecoverySubmit(e) {
+  e.preventDefault();
+  const targetEmail = document.getElementById('rec-email').value.trim();
+  if (!targetEmail || !window.sbClient) return;
+
+  const { error } = await window.sbClient.auth.resetPasswordForEmail(targetEmail, {
+    redirectTo: window.location.origin + window.location.pathname
+  });
+  if (error) {
+    showToast(mapSupabaseErrorToItalian(error));
+    return;
+  }
+  closeModal('modal-password-recovery');
+  showToast('Email di reimpostazione password inviata a ' + targetEmail);
+}
+
+function updatePasswordStrengthIndicator(pwd) {
+  const label = document.getElementById('reg-pwd-strength-label');
+  const bar = document.getElementById('reg-pwd-strength-bar');
+  if (!label || !bar) return;
+  if (!pwd || pwd.length < 8) {
+    label.textContent = 'Debole (minimo 8 caratteri)';
+    label.className = 'font-extrabold text-ios-red';
+    bar.className = 'h-full w-1/3 bg-ios-red transition-all duration-200';
+    return;
+  }
+  const hasUpper = /[A-Z]/.test(pwd);
+  const hasNum = /[0-9]/.test(pwd);
+  const hasSpec = /[^A-Za-z0-9]/.test(pwd);
+  const score = [pwd.length >= 10, hasUpper, hasNum, hasSpec].filter(Boolean).length;
+  if (score >= 3) {
+    label.textContent = 'Forte';
+    label.className = 'font-extrabold text-ios-greenDark';
+    bar.className = 'h-full w-full bg-ios-green transition-all duration-200';
+  } else {
+    label.textContent = 'Media';
+    label.className = 'font-extrabold text-ios-orange';
+    bar.className = 'h-full w-2/3 bg-ios-orange transition-all duration-200';
+  }
+}
+
+async function handleRegisterAgency(e) {
+  e.preventDefault();
+  const btn = document.getElementById('btn-auth-register-submit');
+  const name = document.getElementById('reg-ragione-sociale').value.trim();
+  const pivaRaw = document.getElementById('reg-piva').value.trim().toUpperCase().replace(/\s+/g, '');
+  const adminName = document.getElementById('reg-admin-fullname').value.trim();
+  const adminEmail = document.getElementById('reg-admin-email').value.trim();
+  const pwd = document.getElementById('reg-password').value;
+  const pwdConf = document.getElementById('reg-password-confirm').value;
+
+  if (!/^(IT)?\d{11}$/.test(pivaRaw)) {
+    showToast('Inserisci una Partita IVA valida (11 cifre o IT + 11 cifre)');
+    return;
+  }
+  if (pwd.length < 8) {
+    showToast('La password deve contenere almeno 8 caratteri');
+    return;
+  }
+  if (pwd !== pwdConf) {
+    showToast('Le password non coincidono');
+    return;
+  }
+
+  await runGuardedAction(btn, async () => {
+    try {
+      const res = await registerNewAgencyAccount({
+        agencyName: name,
+        fullName: adminName,
+        email: adminEmail,
+        password: pwd
+      });
+
+      if (res.requiresEmailConfirmation) {
+        document.getElementById('verify-target-email').textContent = adminEmail;
+        document.getElementById('verify-agency-name').textContent = name;
+        document.getElementById('auth-register-form').classList.add('hidden');
+        document.getElementById('auth-verify-box').classList.remove('hidden');
+        return;
+      }
+
+      appState.session = {
+        role: 'admin',
+        agencyId: res.profile.agency_id,
+        agentId: null
+      };
+      await syncWorkspaceIntoAppState();
+      openBackendScreen();
+      showToast('Account Agenzia creato su Supabase! Ora crea il tuo primo catalogo.');
+    } catch (err) {
+      showToast(err.message || 'Errore durante la registrazione');
+    }
+  }, 'Creazione account...');
+}
+
+function cancelPendingVerification() {
+  appState.pendingAgencyId = null;
+  switchAuthTab('login');
+}
+
+async function logoutToAuth() {
+  await logoutPortalUser();
+  appState.session = null;
+  appState.agencies = [];
+  isAdminCatalogPreview = false;
+  document.getElementById('view-backend').classList.add('hidden');
+  document.getElementById('view-catalog').classList.add('hidden');
+  document.getElementById('view-auth').classList.remove('hidden');
+  loadRememberedCredentials();
+}
+
+/* =====================================================================
+   2. PANNELLO BACK-END AGENZIA / MAGAZZINO
+===================================================================== */
+function openBackendScreen() {
+  const ag = getCurrentAgency();
+  const isWarehouse = appState.session && appState.session.role === 'warehouse';
+  if (appState.session && appState.session.role === 'agent') {
+    openCatalogScreen();
+    return;
+  }
+
+  document.getElementById('view-auth').classList.add('hidden');
+  document.getElementById('view-catalog').classList.add('hidden');
+  document.getElementById('view-backend').classList.remove('hidden');
+
+  document.getElementById('be-role-badge').textContent = isWarehouse ? 'Accesso Magazzino' : 'Back-End Agenzia';
+  document.getElementById('be-agency-title').textContent = ag.name;
+  document.getElementById('be-agency-subtitle').textContent = isWarehouse
+    ? `Referente Magazzino: ${ag.warehouseAccount ? ag.warehouseAccount.name : ''} • Solo Ordini e Analisi`
+    : `Email: ${ag.ordersEmail || ag.adminEmail || '—'} • Referente: ${ag.adminName}`;
+
+  document.getElementById('be-preview-catalog-btn').classList.toggle('hidden', isWarehouse);
+  document.getElementById('be-nav-tabs').classList.toggle('hidden', isWarehouse);
+
+  if (isWarehouse) {
+    switchBackendTab('analytics');
+  } else {
+    switchBackendTab(backendActiveTab);
+  }
+  lucide.createIcons();
+}
+
+function switchBackendTab(tab) {
+  const isWarehouse = appState.session && appState.session.role === 'warehouse';
+  const targetTab = isWarehouse ? 'analytics' : tab;
+  backendActiveTab = targetTab;
+  ['catalog', 'agents', 'analytics', 'settings'].forEach(t => {
+    const panel = document.getElementById('be-panel-' + t);
+    const btn = document.getElementById('be-tab-' + t);
+    const active = t === targetTab;
+    if (panel) panel.classList.toggle('hidden', !active);
+    if (btn) {
+      btn.className = active
+        ? 'py-2 px-2 rounded-xl text-[11px] sm:text-xs font-extrabold transition bg-white text-ios-ink shadow-2xs truncate'
+        : 'py-2 px-2 rounded-xl text-[11px] sm:text-xs font-extrabold transition text-ios-muted hover:text-ios-ink truncate';
+    }
+  });
+
+  if (targetTab === 'catalog') renderBackendCatalogTab();
+  if (targetTab === 'agents') renderBackendAgentsTab();
+  if (targetTab === 'analytics') renderBackendAnalytics();
+  if (targetTab === 'settings') renderBackendSettings();
+  lucide.createIcons();
+}
+
+function renderBackendCatalogTab() {
+  const ag = getCurrentAgency();
+  const catSelect = document.getElementById('be-catalog-select');
+  if (!ag.catalogs.length) {
+    catSelect.innerHTML = '<option value="">Nessun catalogo creato</option>';
+  } else {
+    catSelect.innerHTML = ag.catalogs.map(c => `<option value="${c.id}" ${c.id === ag.activeCatalogId ? 'selected' : ''}>${c.name} (${c.products.length})</option>`).join('');
+  }
+  renderBackendCatalogList();
+  renderBackendSectorsAndTypes();
+}
+
+/* Modali Crea / Rinomina / Conferma Elimina Catalogo su Supabase */
+function openCatalogModal(mode) {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  if (mode === 'rename' && !cat) {
+    showToast('Nessun catalogo selezionato da rinominare');
+    return;
+  }
+  document.getElementById('modal-catalog-mode').value = mode;
+  document.getElementById('modal-catalog-heading').textContent = mode === 'rename' ? 'Rinomina Catalogo' : 'Nuovo Catalogo';
+  document.getElementById('modal-catalog-title-input').value = mode === 'rename' && cat ? cat.name : '';
+  document.getElementById('modal-catalog-form').classList.remove('hidden');
+  setTimeout(() => document.getElementById('modal-catalog-title-input').focus(), 50);
+}
+
+async function saveAgencyCatalogModal(e) {
+  e.preventDefault();
+  const ag = getCurrentAgency();
+  const mode = document.getElementById('modal-catalog-mode').value;
+  const title = document.getElementById('modal-catalog-title-input').value.trim();
+  if (!title) return;
+
+  try {
+    if (mode === 'rename') {
+      const cat = getActiveCatalog(ag);
+      if (cat) {
+        await saveCatalogRecord({ title, sector_category: cat.sectorCategory, is_published: true }, cat.id);
+      }
+      await syncWorkspaceIntoAppState();
+      showToast('Catalogo rinominato in "' + title + '"');
+    } else {
+      const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + Date.now().toString(36);
+      const created = await saveCatalogRecord({
+        title,
+        sector_category: ag.sectorCategories[0] || 'Primaria',
+        is_published: true,
+        public_slug: slug
+      });
+      await syncWorkspaceIntoAppState();
+      getCurrentAgency().activeCatalogId = created.id;
+      showToast('Catalogo "' + title + '" creato su Supabase');
+    }
+    closeModal('modal-catalog-form');
+    renderBackendCatalogTab();
+  } catch (err) {
+    showToast(err.message || 'Errore salvataggio catalogo');
+  }
+}
+
+function switchAgencyActiveCatalog(catId) {
+  const ag = getCurrentAgency();
+  ag.activeCatalogId = catId;
+  renderBackendCatalogList();
+}
+
+function openDeleteCatalogConfirmModal() {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  if (!cat) {
+    showToast('Nessun catalogo da eliminare');
+    return;
+  }
+  document.getElementById('delete-catalog-target-name').textContent =
+    `Stai per eliminare il catalogo "${cat.name}" (${cat.products.length} prodotti).`;
+  document.getElementById('modal-catalog-delete-confirm').classList.remove('hidden');
+  lucide.createIcons();
+}
+
+async function confirmDeleteCurrentCatalog() {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  if (!cat) return;
+  try {
+    await deleteCatalogRecord(cat.id);
+    await syncWorkspaceIntoAppState();
+    closeModal('modal-catalog-delete-confirm');
+    renderBackendCatalogTab();
+    showToast('Catalogo eliminato');
+  } catch (err) {
+    showToast(err.message || 'Errore eliminazione catalogo');
+  }
+}
+
+/* Lista Prodotti Back-End + Ordinamento Frecce PC & Touch Smartphone */
+function renderBackendCatalogList() {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const container = document.getElementById('be-products-list');
+  const query = (document.getElementById('be-product-search')?.value || '').trim().toLowerCase();
+
+  if (!cat) {
+    container.innerHTML = `
+      <div class="text-center py-6 bg-ios-bg rounded-2xl border border-dashed border-ios-hairline space-y-2">
+        <p class="text-xs font-bold text-ios-ink">Nessun catalogo presente</p>
+        <p class="text-[11px] text-ios-muted">Crea il tuo primo catalogo per iniziare a caricare prodotti o file CSV.</p>
+        <button type="button" onclick="openCatalogModal('create')" class="bg-ios-blue text-white font-bold text-xs px-4 py-2 rounded-xl">
+          + Crea Primo Catalogo
+        </button>
+      </div>`;
+    return;
+  }
+
+  const list = cat.products.filter(p =>
+    !query ||
+    p.title.toLowerCase().includes(query) ||
+    p.isbn.toLowerCase().includes(query) ||
+    p.brand.toLowerCase().includes(query) ||
+    (p.sectorCategory || '').toLowerCase().includes(query) ||
+    (p.productType || '').toLowerCase().includes(query)
+  );
+
+  if (!list.length) {
+    container.innerHTML = `<div class="text-center py-6 text-xs text-ios-muted">Nessun prodotto in "${cat.name}". Usa "+ Nuovo Prodotto" o "CSV 1 Prodotti".</div>`;
+    return;
+  }
+
+  container.innerHTML = list.map((p, idx) => {
+    const orderable = isProductTypeOrderable(ag, p.productType);
+    return `
+    <div
+      data-prod-id="${p.id}"
+      ontouchstart="handleProductTouchStart(event, '${p.id}')"
+      ontouchmove="handleProductTouchMove(event)"
+      ontouchend="handleProductTouchEnd()"
+      class="be-prod-row flex items-center justify-between gap-2.5 p-3 rounded-2xl bg-ios-bg border border-ios-sep transition"
+    >
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="flex flex-col items-center gap-1 shrink-0">
+          <button type="button" onclick="moveBackendProduct('${p.id}', -1)" ${idx === 0 ? 'disabled' : ''} class="w-6 h-6 rounded-lg bg-white border border-ios-hairline flex items-center justify-center text-ios-ink disabled:opacity-30" title="Sposta su">
+            <i data-lucide="chevron-up" class="w-3.5 h-3.5"></i>
+          </button>
+          <button type="button" onclick="moveBackendProduct('${p.id}', 1)" ${idx === list.length - 1 ? 'disabled' : ''} class="w-6 h-6 rounded-lg bg-white border border-ios-hairline flex items-center justify-center text-ios-ink disabled:opacity-30" title="Sposta giù">
+            <i data-lucide="chevron-down" class="w-3.5 h-3.5"></i>
+          </button>
+        </div>
+        <img src="${(p.covers && p.covers[0]) || 'https://placehold.co/120x160/E5E5EA/636366?text=Libro'}" alt="" class="w-10 h-14 object-cover rounded-lg border border-ios-hairline shrink-0" />
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-1">
+            <span class="text-[10px] font-extrabold text-ios-blue bg-blue-50 px-2 py-0.5 rounded-full">${p.brand || 'Editore'}</span>
+            <span class="text-[10px] font-bold text-ios-ink bg-white px-2 py-0.5 rounded-full border border-ios-hairline">${p.sectorCategory || 'Primaria'}</span>
+            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${orderable ? 'bg-amber-100 text-amber-900' : 'bg-slate-200 text-ios-muted'}">${p.productType || 'Scolastica'}</span>
+          </div>
+          <div class="text-xs font-black text-ios-ink truncate mt-0.5">${p.title}</div>
+          <div class="text-[11px] font-mono text-ios-muted">ISBN: ${p.isbn || '—'} ${p.covers && p.covers.length > 1 ? `• ${p.covers.length} foto` : ''}</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button type="button" onclick="openBackendProductModal('${p.id}')" class="p-2 rounded-xl bg-white border border-ios-hairline text-ios-blue" title="Modifica">
+          <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
+        </button>
+        <button type="button" onclick="deleteBackendProduct('${p.id}')" class="p-2 rounded-xl bg-white border border-ios-hairline text-ios-red" title="Elimina">
+          <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+        </button>
+      </div>
+    </div>`;
+  }).join('');
+  lucide.createIcons();
+}
+
+async function persistProductsSortOrder(cat) {
+  if (!window.sbClient || !cat) return;
+  await Promise.all(
+    cat.products.map((p, i) =>
+      window.sbClient.from('products').update({ sort_order: i }).eq('id', p.id)
+    )
+  );
+}
+
+async function moveBackendProduct(prodId, delta) {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  if (!cat) return;
+  const idx = cat.products.findIndex(p => p.id === prodId);
+  const targetIdx = idx + delta;
+  if (idx < 0 || targetIdx < 0 || targetIdx >= cat.products.length) return;
+  const [item] = cat.products.splice(idx, 1);
+  cat.products.splice(targetIdx, 0, item);
+  renderBackendCatalogList();
+  await persistProductsSortOrder(cat);
+}
+
+function handleProductTouchStart(e, prodId) {
+  touchDragProductId = prodId;
+}
+
+function handleProductTouchMove(e) {
+  if (!touchDragProductId || !e.touches || !e.touches.length) return;
+  const touch = e.touches[0];
+  const el = document.elementFromPoint(touch.clientX, touch.clientY);
+  const row = el ? el.closest('.be-prod-row') : null;
+  if (!row) return;
+  const overId = row.getAttribute('data-prod-id');
+  if (!overId || overId === touchDragProductId) return;
+
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  if (!cat) return;
+  const fromIdx = cat.products.findIndex(p => p.id === touchDragProductId);
+  const toIdx = cat.products.findIndex(p => p.id === overId);
+  if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+
+  const [moved] = cat.products.splice(fromIdx, 1);
+  cat.products.splice(toIdx, 0, moved);
+  renderBackendCatalogList();
+}
+
+async function handleProductTouchEnd() {
+  if (touchDragProductId) {
+    touchDragProductId = null;
+    await persistProductsSortOrder(getActiveCatalog(getCurrentAgency()));
+  }
+}
+
+/* =====================================================================
+   CATEGORIE DI SETTORE & TIPOLOGIE DI PRODOTTO
+===================================================================== */
+function renderBackendSectorsAndTypes() {
+  const ag = getCurrentAgency();
+  const emailEl = document.getElementById('be-cat-orders-email');
+  if (emailEl) emailEl.textContent = ag.ordersEmail || ag.adminEmail;
+
+  const secContainer = document.getElementById('be-sector-categories-list');
+  secContainer.innerHTML = (ag.sectorCategories || []).map((sec, idx) => `
+    <div class="flex items-center justify-between gap-2 p-2 rounded-xl bg-ios-bg border border-ios-sep">
+      <span class="text-xs font-extrabold text-ios-ink truncate">${sec}</span>
+      <div class="flex items-center gap-1 shrink-0">
+        <button type="button" onclick="editSectorCategory(${idx})" class="p-1.5 rounded-lg bg-white border border-ios-hairline text-ios-blue" title="Modifica">
+          <i data-lucide="pencil" class="w-3 h-3"></i>
+        </button>
+        <button type="button" onclick="deleteSectorCategory(${idx})" class="p-1.5 rounded-lg bg-white border border-ios-hairline text-ios-red" title="Elimina">
+          <i data-lucide="trash-2" class="w-3 h-3"></i>
+        </button>
+      </div>
+    </div>
+  `).join('');
+
+  const typeContainer = document.getElementById('be-product-types-list');
+  typeContainer.innerHTML = (ag.productTypes || []).map((pt, idx) => `
+    <div class="flex flex-wrap items-center justify-between gap-1.5 p-2 rounded-xl bg-ios-bg border border-ios-sep">
+      <div class="flex items-center gap-1.5 min-w-0">
+        <span class="text-xs font-extrabold text-ios-ink truncate">${pt.name}</span>
+        <span class="text-[9px] font-extrabold px-1.5 py-0.5 rounded-full ${pt.orderable ? 'bg-amber-100 text-amber-900' : 'bg-white text-ios-muted border border-ios-hairline'}">
+          ${pt.orderable ? 'Ordina visibile' : 'Ordina nascosto'}
+        </span>
+      </div>
+      <div class="flex items-center gap-1 shrink-0">
+        <button type="button" onclick="toggleProductTypeOrderable(${idx})" class="px-2 py-1 rounded-lg text-[10px] font-extrabold border transition ${pt.orderable ? 'bg-amber-50 border-ios-orange text-amber-900' : 'bg-white border-ios-hairline text-ios-ink'}">
+          ${pt.orderable ? 'Disattiva Ordini' : 'Abilita Ordini'}
+        </button>
+        <button type="button" onclick="editProductType(${idx})" class="p-1.5 rounded-lg bg-white border border-ios-hairline text-ios-blue" title="Modifica">
+          <i data-lucide="pencil" class="w-3 h-3"></i>
+        </button>
+        <button type="button" onclick="deleteProductType(${idx})" class="p-1.5 rounded-lg bg-white border border-ios-hairline text-ios-red" title="Elimina">
+          <i data-lucide="trash-2" class="w-3 h-3"></i>
+        </button>
+      </div>
+    </div>
+  `).join('');
+  lucide.createIcons();
+}
+
+function addAgencySectorCategory(e) {
+  e.preventDefault();
+  const ag = getCurrentAgency();
+  const input = document.getElementById('be-new-sector-input');
+  const val = (input.value || '').trim();
+  if (!val) return;
+  if (ag.sectorCategories.some(s => s.toLowerCase() === val.toLowerCase())) {
+    showToast('Settore già presente');
+    return;
+  }
+  ag.sectorCategories.push(val);
+  input.value = '';
+  renderBackendSectorsAndTypes();
+  showToast('Settore "' + val + '" aggiunto');
+}
+
+function editSectorCategory(idx) {
+  const ag = getCurrentAgency();
+  const oldName = ag.sectorCategories[idx];
+  if (!oldName) return;
+  const updated = prompt('Modifica categoria di settore:', oldName);
+  if (!updated || !updated.trim() || updated.trim() === oldName) return;
+  ag.sectorCategories[idx] = updated.trim();
+  renderBackendCatalogTab();
+}
+
+function deleteSectorCategory(idx) {
+  const ag = getCurrentAgency();
+  if (ag.sectorCategories.length <= 1) return;
+  ag.sectorCategories.splice(idx, 1);
+  renderBackendSectorsAndTypes();
+}
+
+function addAgencyProductType(e) {
+  e.preventDefault();
+  const ag = getCurrentAgency();
+  const input = document.getElementById('be-new-type-input');
+  const val = (input.value || '').trim();
+  if (!val) return;
+  if (ag.productTypes.some(t => t.name.toLowerCase() === val.toLowerCase())) {
+    showToast('Tipologia già presente');
+    return;
+  }
+  ag.productTypes.push({ name: val, orderable: true });
+  input.value = '';
+  renderBackendSectorsAndTypes();
+  showToast('Tipologia "' + val + '" aggiunta');
+}
+
+async function toggleProductTypeOrderable(idx) {
+  const ag = getCurrentAgency();
+  const item = ag.productTypes[idx];
+  if (!item) return;
+  item.orderable = !item.orderable;
+
+  if (window.sbClient && ag.id) {
+    await window.sbClient
+      .from('products')
+      .update({ order_enabled: item.orderable })
+      .eq('agency_id', ag.id)
+      .eq('product_type', item.name);
+    await syncWorkspaceIntoAppState();
+  }
+  renderBackendCatalogTab();
+  showToast(`${item.name}: pulsante Ordina ${item.orderable ? 'attivato' : 'nascosto nel Front-End'}`);
+}
+
+function editProductType(idx) {
+  const ag = getCurrentAgency();
+  const item = ag.productTypes[idx];
+  if (!item) return;
+  const updated = prompt('Modifica tipologia di prodotto:', item.name);
+  if (!updated || !updated.trim() || updated.trim() === item.name) return;
+  item.name = updated.trim();
+  renderBackendCatalogTab();
+}
+
+function deleteProductType(idx) {
+  const ag = getCurrentAgency();
+  if (ag.productTypes.length <= 1) return;
+  ag.productTypes.splice(idx, 1);
+  renderBackendSectorsAndTypes();
+}
+
+/* =====================================================================
+   MODALE PRODOTTO BACK-END (SALVATAGGIO SU SUPABASE public.products)
+===================================================================== */
+async function openBackendProductModal(prodId) {
+  const ag = getCurrentAgency();
+  let cat = getActiveCatalog(ag);
+  if (!cat) {
+    const created = await saveCatalogRecord({
+      title: 'Catalogo Generale 2026',
+      sector_category: ag.sectorCategories[0] || 'Primaria',
+      is_published: true,
+      public_slug: 'catalogo-' + Date.now().toString(36)
+    });
+    await syncWorkspaceIntoAppState();
+    cat = getActiveCatalog(getCurrentAgency(), created.id);
+  }
+  const prod = prodId ? cat.products.find(p => p.id === prodId) : null;
+
+  const sectorSel = document.getElementById('be-prod-sector');
+  sectorSel.innerHTML = (ag.sectorCategories || DEFAULT_SECTORS).map(s => `<option value="${s}">${s}</option>`).join('');
+
+  const typeSel = document.getElementById('be-prod-type');
+  typeSel.innerHTML = (ag.productTypes || DEFAULT_TYPES).map(t => `<option value="${t.name}">${t.name} (${t.orderable ? 'Ordina attivo' : 'Solo catalogo'})</option>`).join('');
+
+  document.getElementById('modal-be-product-title').textContent = prod ? 'Modifica Prodotto' : 'Nuovo Prodotto';
+  document.getElementById('be-prod-id').value = prod ? prod.id : '';
+  document.getElementById('be-prod-isbn').value = prod ? prod.isbn : '';
+  document.getElementById('be-prod-brand').value = prod ? prod.brand : '';
+  document.getElementById('be-prod-title').value = prod ? prod.title : '';
+  sectorSel.value = prod && prod.sectorCategory ? prod.sectorCategory : (ag.sectorCategories[0] || 'Primaria');
+  typeSel.value = prod && prod.productType ? prod.productType : (ag.productTypes[0]?.name || 'Scolastica');
+  document.getElementById('be-prod-classes').value = prod ? prod.classes : '';
+  document.getElementById('be-prod-authors').value = prod ? prod.authors : '';
+  document.getElementById('be-prod-desc').value = prod ? prod.description : '';
+  document.getElementById('be-prod-url-add').value = '';
+
+  editorProductCovers = prod && Array.isArray(prod.covers) ? [...prod.covers] : [];
+  editorCarouselIndex = 0;
+  renderEditorCarousel();
+
+  document.getElementById('modal-be-product').classList.remove('hidden');
+  lucide.createIcons();
+}
+
+function handleProdDropzoneDragOver(e) {
+  e.preventDefault();
+  document.getElementById('prod-dropzone').classList.add('drag-over-active');
+}
+
+function handleProdDropzoneDragLeave(e) {
+  e.preventDefault();
+  document.getElementById('prod-dropzone').classList.remove('drag-over-active');
+}
+
+function handleProdDropzoneDrop(e) {
+  e.preventDefault();
+  document.getElementById('prod-dropzone').classList.remove('drag-over-active');
+  if (e.dataTransfer && e.dataTransfer.files) {
+    processProductImageFiles(e.dataTransfer.files);
+  }
+}
+
+function handleProdFileInputChange(e) {
+  if (e.target && e.target.files) {
+    processProductImageFiles(e.target.files);
+    e.target.value = '';
+  }
+}
+
+function processProductImageFiles(fileList) {
+  const files = Array.from(fileList).filter(f => f.type.startsWith('image/'));
+  if (!files.length) {
+    showToast('Seleziona uno o più file immagine validi');
+    return;
+  }
+  files.forEach(file => {
+    const reader = new FileReader();
+    reader.onload = ev => {
+      editorProductCovers.push(ev.target.result);
+      editorCarouselIndex = editorProductCovers.length - 1;
+      renderEditorCarousel();
+    };
+    reader.readAsDataURL(file);
+  });
+  showToast(`${files.length} immagine/i aggiunta/e al carosello`);
+}
+
+function addProductCoverFromUrl() {
+  const input = document.getElementById('be-prod-url-add');
+  const url = (input.value || '').trim();
+  if (!url) return;
+  editorProductCovers.push(url);
+  editorCarouselIndex = editorProductCovers.length - 1;
+  input.value = '';
+  renderEditorCarousel();
+}
+
+function stepEditorCarousel(delta) {
+  if (editorProductCovers.length <= 1) return;
+  editorCarouselIndex = (editorCarouselIndex + delta + editorProductCovers.length) % editorProductCovers.length;
+  renderEditorCarousel();
+}
+
+function setPrincipalCover(idx) {
+  if (idx <= 0 || idx >= editorProductCovers.length) return;
+  const [selected] = editorProductCovers.splice(idx, 1);
+  editorProductCovers.unshift(selected);
+  editorCarouselIndex = 0;
+  renderEditorCarousel();
+  showToast('Copertina impostata come principale');
+}
+
+function moveEditorCover(idx, delta) {
+  const target = idx + delta;
+  if (target < 0 || target >= editorProductCovers.length) return;
+  const [item] = editorProductCovers.splice(idx, 1);
+  editorProductCovers.splice(target, 0, item);
+  editorCarouselIndex = target;
+  renderEditorCarousel();
+}
+
+function removeEditorCover(idx) {
+  editorProductCovers.splice(idx, 1);
+  if (editorCarouselIndex >= editorProductCovers.length) {
+    editorCarouselIndex = Math.max(0, editorProductCovers.length - 1);
+  }
+  renderEditorCarousel();
+}
+
+function renderEditorCarousel() {
+  const box = document.getElementById('be-prod-carousel-editor');
+  if (!editorProductCovers.length) {
+    box.classList.add('hidden');
+    return;
+  }
+  box.classList.remove('hidden');
+  const preview = document.getElementById('editor-carousel-preview-img');
+  preview.src = editorProductCovers[editorCarouselIndex] || editorProductCovers[0];
+
+  const thumbs = document.getElementById('editor-carousel-thumbs');
+  thumbs.innerHTML = editorProductCovers.map((src, idx) => `
+    <div class="bg-white rounded-xl border ${idx === editorCarouselIndex ? 'border-ios-blue ring-1 ring-ios-blue' : 'border-ios-sep'} p-2 space-y-1.5">
+      <div class="relative cursor-pointer" onclick="editorCarouselIndex=${idx};renderEditorCarousel()">
+        <img src="${src}" alt="Slide ${idx + 1}" class="w-full h-20 object-contain rounded-lg bg-ios-bg" />
+        ${idx === 0
+          ? '<span class="absolute top-1 left-1 text-[9px] font-black bg-ios-blue text-white px-1.5 py-0.5 rounded-full">★ Principale</span>'
+          : `<span class="absolute top-1 left-1 text-[9px] font-bold bg-black/60 text-white px-1.5 py-0.5 rounded-full">#${idx + 1}</span>`}
+      </div>
+      <div class="flex items-center justify-between gap-1">
+        <div class="flex items-center gap-0.5">
+          <button type="button" onclick="moveEditorCover(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} class="p-1 rounded bg-ios-bg text-ios-ink disabled:opacity-30" title="Sposta indietro">
+            <i data-lucide="arrow-left" class="w-3 h-3"></i>
+          </button>
+          <button type="button" onclick="moveEditorCover(${idx}, 1)" ${idx === editorProductCovers.length - 1 ? 'disabled' : ''} class="p-1 rounded bg-ios-bg text-ios-ink disabled:opacity-30" title="Sposta avanti">
+            <i data-lucide="arrow-right" class="w-3 h-3"></i>
+          </button>
+        </div>
+        ${idx !== 0
+          ? `<button type="button" onclick="setPrincipalCover(${idx})" class="text-[9px] font-extrabold text-ios-blue bg-blue-50 px-1.5 py-0.5 rounded">Principale</button>`
+          : '<span class="text-[9px] font-bold text-ios-greenDark">Copertina 1</span>'}
+        <button type="button" onclick="removeEditorCover(${idx})" class="p-1 rounded bg-red-50 text-ios-red" title="Rimuovi">
+          <i data-lucide="x" class="w-3 h-3"></i>
+        </button>
+      </div>
+    </div>
+  `).join('');
+  lucide.createIcons();
+}
+
+async function saveBackendProduct(e) {
+  e.preventDefault();
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  if (!cat) return;
+
+  const id = document.getElementById('be-prod-id').value || null;
+  const isbn = document.getElementById('be-prod-isbn').value.trim();
+  const brand = document.getElementById('be-prod-brand').value.trim();
+  const title = document.getElementById('be-prod-title').value.trim();
+  const sectorCategory = document.getElementById('be-prod-sector').value;
+  const productType = document.getElementById('be-prod-type').value;
+  const classes = document.getElementById('be-prod-classes').value.trim();
+  const authors = document.getElementById('be-prod-authors').value.trim();
+  const description = document.getElementById('be-prod-desc').value.trim();
+
+  const covers = editorProductCovers.length
+    ? [...editorProductCovers]
+    : [`https://placehold.co/320x440/007AFF/FFFFFF?text=${encodeURIComponent(title.slice(0, 18))}`];
+
+  try {
+    await saveProductRecord({
+      catalog_id: cat.id,
+      title,
+      subtitle: authors,
+      description,
+      product_type: productType,
+      price_label: isbn,
+      images: covers,
+      specs: { isbn, brand, sectorCategory, classes, authors },
+      order_enabled: isProductTypeOrderable(ag, productType)
+    }, id);
+
+    await syncWorkspaceIntoAppState();
+    closeModal('modal-be-product');
+    renderBackendCatalogTab();
+    showToast('Prodotto salvato su Supabase');
+  } catch (err) {
+    showToast(err.message || 'Errore salvataggio prodotto');
+  }
+}
+
+async function deleteBackendProduct(prodId) {
+  try {
+    await deleteProductRecord(prodId);
+    await syncWorkspaceIntoAppState();
+    renderBackendCatalogTab();
+    showToast('Prodotto eliminato');
+  } catch (err) {
+    showToast(err.message || 'Errore eliminazione prodotto');
+  }
+}
+
+/* =====================================================================
+   AGENTI & ZONE BACK-END + CSV
+===================================================================== */
+function renderBackendAgentsTab() {
+  const ag = getCurrentAgency();
+  const container = document.getElementById('be-agents-list');
+  if (!ag.agents.length) {
+    container.innerHTML = '<div class="text-center py-6 text-xs text-ios-muted">Nessun agente collegato all’agenzia su Supabase.</div>';
+    return;
+  }
+  container.innerHTML = ag.agents.map(a => `
+    <div class="p-3 rounded-2xl bg-ios-bg border border-ios-sep flex flex-wrap items-center justify-between gap-3">
+      <div class="min-w-0 space-y-0.5">
+        <div class="flex items-center gap-2">
+          <span class="text-xs font-black text-ios-ink">${a.name}</span>
+          <span class="text-[10px] font-extrabold px-2 py-0.5 rounded-full ${a.isActive ? 'bg-emerald-50 text-ios-greenDark' : 'bg-red-50 text-ios-red'}">
+            ${a.isActive ? 'Attivo' : 'Disattivato'}
+          </span>
+        </div>
+        <div class="text-[11px] text-ios-muted">${a.email}</div>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button type="button" onclick="openBackendAgentModal('${a.id}')" class="p-2 rounded-xl bg-white border border-ios-hairline text-ios-blue" title="Modifica Agente">
+          <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
+        </button>
+      </div>
+    </div>
+  `).join('');
+  lucide.createIcons();
+}
+
+function openBackendAgentModal(agentId) {
+  const ag = getCurrentAgency();
+  const agent = agentId ? ag.agents.find(a => a.id === agentId) : null;
+  document.getElementById('modal-be-agent-title').textContent = agent ? 'Modifica Agente' : 'Nuovo Agente';
+  document.getElementById('be-agent-id').value = agent ? agent.id : '';
+  document.getElementById('be-agent-name').value = agent ? agent.name : '';
+  document.getElementById('be-agent-password').value = 'agente123';
+  document.getElementById('be-agent-phone').value = agent ? agent.phone : '';
+  document.getElementById('be-agent-wa').value = agent ? agent.whatsapp : '';
+  document.getElementById('be-agent-email').value = agent ? agent.email : '';
+  document.getElementById('be-agent-brands').value = agent && agent.brands ? agent.brands.join(', ') : '';
+  document.getElementById('be-agent-categories').value = agent && agent.categories ? agent.categories.join(', ') : '';
+  document.getElementById('be-agent-zones').value = agent && agent.zones ? agent.zones.join(', ') : '';
+  document.getElementById('modal-be-agent').classList.remove('hidden');
+}
+
+async function saveBackendAgent(e) {
+  e.preventDefault();
+  const id = document.getElementById('be-agent-id').value;
+  const fullName = document.getElementById('be-agent-name').value.trim();
+
+  if (!id) {
+    showToast('Per creare nuovi utenti Auth (Agenti/Magazzino) collegare la Edge Function dedicata su Supabase.');
+    closeModal('modal-be-agent');
+    return;
+  }
+
+  try {
+    await updateTeamMemberProfile(id, { full_name: fullName });
+    await syncWorkspaceIntoAppState();
+    closeModal('modal-be-agent');
+    renderBackendAgentsTab();
+    showToast('Profilo agente aggiornato su Supabase');
+  } catch (err) {
+    showToast(err.message || 'Errore aggiornamento agente');
+  }
+}
+
+function openBackendCsvModal(mode) {
+  activeCsvMode = mode;
+  const ag = getCurrentAgency();
+  document.getElementById('modal-csv-filename').textContent = 'Nessun file selezionato • Puoi anche incollare o modificare il testo qui sotto';
+  const fileInput = document.getElementById('modal-csv-file-input');
+  if (fileInput) fileInput.value = '';
+
+  if (mode === 'products') {
+    document.getElementById('modal-csv-title').textContent = 'CSV 1 Prodotti (Importa / Esporta)';
+    document.getElementById('modal-csv-hint').textContent = 'Colonne: ISBN;Marchio;Titolo;Settore(Primaria/SS1/SS2/Università);Tipologia(Scolastica/Parascolastica/Vacanze/INVALSI);Classi;Autori';
+    const cat = getActiveCatalog(ag);
+    const lines = ['ISBN;Marchio;Titolo;Settore;Tipologia;Classi;Autori'];
+    (cat ? cat.products : []).forEach(p => {
+      lines.push(`${p.isbn};${p.brand};${p.title};${p.sectorCategory};${p.productType};${p.classes};${p.authors}`);
+    });
+    document.getElementById('modal-csv-textarea').value = lines.join('\n');
+  } else {
+    document.getElementById('modal-csv-title').textContent = 'CSV 2 Zone & Agenti (Esporta)';
+    document.getElementById('modal-csv-hint').textContent = 'Colonne: Nome;Email;Telefono;Marchi;Settori;Zone';
+    const lines = ['Nome;Email;Telefono;Marchi;Settori;Zone'];
+    (ag.agents || []).forEach(a => {
+      lines.push(`${a.name};${a.email};${a.phone};${(a.brands || []).join(',')};${(a.categories || []).join(',')};${(a.zones || []).join(',')}`);
+    });
+    document.getElementById('modal-csv-textarea').value = lines.join('\n');
+  }
+  document.getElementById('modal-be-csv').classList.remove('hidden');
+  lucide.createIcons();
+}
+
+function handleCsvDropzoneDragOver(e) {
+  e.preventDefault();
+  document.getElementById('csv-file-dropzone').classList.add('drag-over-active');
+}
+
+function handleCsvDropzoneDragLeave(e) {
+  e.preventDefault();
+  document.getElementById('csv-file-dropzone').classList.remove('drag-over-active');
+}
+
+function handleCsvDropzoneDrop(e) {
+  e.preventDefault();
+  document.getElementById('csv-file-dropzone').classList.remove('drag-over-active');
+  const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (file) readCsvFileIntoTextarea(file);
+}
+
+function handleCsvFileUpload(e) {
+  const file = e.target && e.target.files && e.target.files[0];
+  if (file) readCsvFileIntoTextarea(file);
+}
+
+function readCsvFileIntoTextarea(file) {
+  const reader = new FileReader();
+  reader.onload = ev => {
+    document.getElementById('modal-csv-textarea').value = ev.target.result || '';
+    document.getElementById('modal-csv-filename').textContent = `File caricato: ${file.name}`;
+    showToast(`File "${file.name}" caricato. Premi "Importa Dati" per confermare.`);
+  };
+  reader.readAsText(file, 'UTF-8');
+}
+
+async function importCurrentCsvModal() {
+  const ag = getCurrentAgency();
+  const raw = document.getElementById('modal-csv-textarea').value.trim();
+  if (!raw) return;
+  const lines = raw.split(/\r?\n/).filter(Boolean);
+  const dataLines = lines.slice(1);
+
+  if (activeCsvMode === 'products') {
+    let cat = getActiveCatalog(ag);
+    if (!cat) {
+      const created = await saveCatalogRecord({
+        title: 'Catalogo Importato CSV',
+        sector_category: ag.sectorCategories[0] || 'Primaria',
+        is_published: true,
+        public_slug: 'csv-' + Date.now().toString(36)
+      });
+      await syncWorkspaceIntoAppState();
+      cat = getActiveCatalog(getCurrentAgency(), created.id);
+    }
+
+    let imported = 0;
+    for (const line of dataLines) {
+      const [isbn, brand, title, sector, type, classes, authors] = line.split(';').map(s => (s || '').trim());
+      if (!title) continue;
+      const sectorCategory = sector || ag.sectorCategories[0] || 'Primaria';
+      const productType = type || ag.productTypes[0]?.name || 'Scolastica';
+      const existing = cat.products.find(p => isbn && p.isbn === isbn);
+
+      await saveProductRecord({
+        catalog_id: cat.id,
+        title,
+        subtitle: authors || '',
+        description: existing ? existing.description : '',
+        product_type: productType,
+        price_label: isbn || '',
+        images: existing ? existing.covers : [`https://placehold.co/320x440/007AFF/FFFFFF?text=${encodeURIComponent(title.slice(0, 16))}`],
+        specs: { isbn: isbn || '', brand: brand || 'Editore', sectorCategory, classes: classes || '', authors: authors || '' },
+        order_enabled: isProductTypeOrderable(ag, productType)
+      }, existing ? existing.id : null);
+      imported++;
+    }
+
+    await syncWorkspaceIntoAppState();
+    closeModal('modal-be-csv');
+    renderBackendCatalogTab();
+    showToast(`${imported} prodotti importati su Supabase`);
+  }
+}
+
+function exportCurrentCsvModal() {
+  const content = document.getElementById('modal-csv-textarea').value;
+  const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = activeCsvMode === 'products' ? 'catalogo_prodotti.csv' : 'zone_agenti.csv';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/* =====================================================================
+   ANALISI & ORDINI BACK-END (COLLEGATI A public.orders)
+===================================================================== */
+function normalizeOrderIsoDate(o) {
+  if (o.isoDate) return o.isoDate;
+  const m = String(o.createdAt || '').match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : '';
+}
+
+function clearOrdersDateFilter() {
+  const input = document.getElementById('be-orders-date-filter');
+  if (input) input.value = '';
+  renderBackendAnalytics();
+}
+
+function getOrderStatusBadgeClass(status) {
+  if (status === 'Completato') return 'bg-emerald-100 text-ios-greenDark border-emerald-200';
+  if (status === 'In preparazione') return 'bg-amber-100 text-amber-900 border-amber-200';
+  if (status === 'Annullato') return 'bg-red-100 text-ios-red border-red-200';
+  return 'bg-blue-50 text-ios-blue border-blue-200';
+}
+
+function getFilteredAgencyOrders(ag) {
+  const filterSel = document.getElementById('be-orders-agent-filter');
+  const selectedAgent = filterSel ? (filterSel.value || 'ALL') : 'ALL';
+  const dateInput = document.getElementById('be-orders-date-filter');
+  const selectedDate = dateInput ? (dateInput.value || '') : '';
+  return (ag.orders || []).filter(o => {
+    if (selectedAgent !== 'ALL' && o.agentName !== selectedAgent) return false;
+    if (selectedDate && normalizeOrderIsoDate(o) !== selectedDate) return false;
+    return true;
+  });
+}
+
+function renderBackendAnalytics() {
+  if (appState.session && appState.session.role === 'agent') return;
+  const ag = getCurrentAgency();
+  const filterSel = document.getElementById('be-orders-agent-filter');
+  const selectedAgent = filterSel.value || 'ALL';
+  filterSel.innerHTML = `<option value="ALL">Tutti gli agenti</option>` +
+    ag.agents.map(a => `<option value="${a.name}" ${a.name === selectedAgent ? 'selected' : ''}>${a.name}</option>`).join('');
+
+  const dateInput = document.getElementById('be-orders-date-filter');
+  const clearDateBtn = document.getElementById('be-orders-date-clear');
+  if (clearDateBtn) clearDateBtn.classList.toggle('hidden', !(dateInput && dateInput.value));
+
+  const orders = getFilteredAgencyOrders(ag);
+  const totalCopies = orders.reduce((acc, o) => acc + Number(o.qty || 0), 0);
+
+  document.getElementById('be-kpi-grid').innerHTML = `
+    <div class="bg-white rounded-2xl border border-ios-sep p-3">
+      <div class="text-[10px] font-bold text-ios-muted uppercase">Richieste Ordine</div>
+      <div class="text-xl font-black text-ios-ink tabular-nums mt-0.5">${orders.length}</div>
+    </div>
+    <div class="bg-white rounded-2xl border border-ios-sep p-3">
+      <div class="text-[10px] font-bold text-ios-muted uppercase">Copie Totali</div>
+      <div class="text-xl font-black text-ios-blue tabular-nums mt-0.5">${totalCopies}</div>
+    </div>
+    <div class="bg-white rounded-2xl border border-ios-sep p-3">
+      <div class="text-[10px] font-bold text-ios-muted uppercase">Cataloghi</div>
+      <div class="text-xl font-black text-ios-orange tabular-nums mt-0.5">${ag.catalogs.length}</div>
+    </div>
+    <div class="bg-white rounded-2xl border border-ios-sep p-3">
+      <div class="text-[10px] font-bold text-ios-muted uppercase">Agenti Attivi</div>
+      <div class="text-xl font-black text-ios-greenDark tabular-nums mt-0.5">${ag.agents.length}</div>
+    </div>
+  `;
+
+  const ordersList = document.getElementById('be-orders-list');
+  if (!orders.length) {
+    ordersList.innerHTML = '<div class="text-center py-6 text-xs text-ios-muted">Nessun ordine trovato per i filtri selezionati.</div>';
+  } else {
+    ordersList.innerHTML = orders.map(o => {
+      const currentStatus = ORDER_STATUSES.includes(o.status) ? o.status : 'Nuovo';
+      const badgeCls = getOrderStatusBadgeClass(currentStatus);
+      return `
+      <div class="p-3 rounded-2xl bg-ios-bg border border-ios-sep flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0 flex-1">
+          <img src="${o.photo || o.cover}" alt="Copertina" class="w-12 h-16 object-cover rounded-xl border border-ios-hairline shrink-0" />
+          <div class="min-w-0 space-y-0.5">
+            <div class="flex flex-wrap items-center gap-1.5 text-[10px] font-bold text-ios-muted">
+              <span>${o.createdAt}</span>
+              <span>• Agente: <strong class="text-ios-ink">${o.agentName}</strong></span>
+              <span class="px-2 py-0.5 rounded-full border text-[10px] font-extrabold ${badgeCls}">${currentStatus}</span>
+            </div>
+            <div class="text-xs font-black text-ios-ink truncate">${o.title}</div>
+            <div class="text-[11px] text-ios-ink">${o.teacher} • ${o.school} ${o.comune ? `• <strong>${o.comune}</strong>` : ''}</div>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <label class="flex items-center gap-1 bg-white border border-ios-hairline rounded-xl px-2 py-1 text-[11px] font-bold text-ios-ink">
+            <span class="text-ios-muted">Copie:</span>
+            <input type="number" min="1" value="${o.qty}" onchange="updateOrderQuantity('${o.id}', this.value)" class="w-12 text-center font-extrabold text-ios-ink bg-transparent focus:outline-none" />
+          </label>
+          <select onchange="handleBackendOrderStatusChange('${o.id}', this.value)" class="text-[11px] font-extrabold rounded-xl px-2.5 py-1.5 border ${badgeCls} focus:outline-none">
+            ${ORDER_STATUSES.map(st => `<option value="${st}" ${st === currentStatus ? 'selected' : ''}>${st}</option>`).join('')}
+          </select>
+          <button type="button" onclick="printSingleOrder('${o.id}')" class="bg-white border border-ios-hairline text-ios-ink font-bold text-[11px] px-2.5 py-1.5 rounded-xl flex items-center gap-1">
+            <i data-lucide="printer" class="w-3.5 h-3.5"></i>
+            <span>Stampa</span>
+          </button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  const ratingsList = document.getElementById('be-ratings-list');
+  ratingsList.innerHTML = '<div class="text-xs text-ios-muted">Sincronizzato con Supabase.</div>';
+  lucide.createIcons();
+}
+
+async function updateOrderQuantity(orderId, rawQty) {
+  if (!window.sbClient) return;
+  const qty = Math.max(1, parseInt(rawQty, 10) || 1);
+  const { error } = await window.sbClient.from('orders').update({ quantity: qty }).eq('id', orderId);
+  if (error) {
+    showToast(mapSupabaseErrorToItalian(error));
+    return;
+  }
+  await syncWorkspaceIntoAppState();
+  renderBackendAnalytics();
+  showToast(`Quantità aggiornata a ${qty} copie`);
+}
+
+async function handleBackendOrderStatusChange(orderId, newStatus) {
+  const dbStatus = UI_TO_DB_STATUS[newStatus] || 'new';
+  try {
+    await updateOrderStatus(orderId, dbStatus);
+    await syncWorkspaceIntoAppState();
+    renderBackendAnalytics();
+    showToast(`Stato ordine aggiornato a "${newStatus}" su Supabase`);
+  } catch (err) {
+    showToast(err.message || 'Errore aggiornamento stato ordine');
+  }
+}
+
+function printSingleOrder(orderId) {
+  const ag = getCurrentAgency();
+  const o = ag.orders.find(x => x.id === orderId);
+  if (!o) return;
+  const w = window.open('', '_blank', 'width=720,height=840');
+  if (!w) return;
+  w.document.write(`
+    <html><head><title>Ordine ${o.isbn}</title></head>
+    <body style="font-family:sans-serif;padding:24px;color:#1C1C1E;">
+      <h2>${ag.name} – Scheda Richiesta Copie</h2>
+      <p><strong>Stato Ordine:</strong> ${o.status || 'Nuovo'}</p>
+      <p><strong>Data e Ora:</strong> ${o.createdAt}</p>
+      <p><strong>Titolo:</strong> ${o.title} (ISBN: ${o.isbn})</p>
+      <p><strong>Quantità:</strong> ${o.qty} copie</p>
+      <p><strong>Insegnante:</strong> ${o.teacher}</p>
+      <p><strong>Scuola / Plesso:</strong> ${o.school}</p>
+      <p><strong>Comune:</strong> ${o.comune}</p>
+      <p><strong>Agente di riferimento:</strong> ${o.agentName}</p>
+      <img src="${o.photo || o.cover}" style="max-height:240px;border-radius:12px;margin-top:12px;" />
+      <script>window.onload=function(){window.print();}<\/script>
+    </body></html>`);
+  w.document.close();
+}
+
+function printAllOrdersReport() {
+  window.print();
+}
+
+function exportOrdersCsv() {
+  const ag = getCurrentAgency();
+  const filtered = getFilteredAgencyOrders(ag);
+  const rows = ['Data_Ora;Stato;ISBN;Titolo;Copie;Insegnante;Scuola;Comune;Agente'];
+  filtered.forEach(o => {
+    rows.push(`${o.createdAt};${o.status || 'Nuovo'};${o.isbn};${o.title};${o.qty};${o.teacher};${o.school};${o.comune};${o.agentName}`);
+  });
+  const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'ordini_agenzia.csv';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/* =====================================================================
+   CLOUD & PROFILO AGENZIA SU SUPABASE
+===================================================================== */
+function renderBackendSettings() {
+  const ag = getCurrentAgency();
+  document.getElementById('set-agency-name').value = ag.name || '';
+  document.getElementById('set-agency-piva').value = ag.piva || '';
+  document.getElementById('set-admin-name').value = ag.adminName || '';
+  document.getElementById('set-admin-email').value = ag.adminEmail || '';
+  document.getElementById('set-orders-email').value = ag.ordersEmail || ag.adminEmail || '';
+
+  const wh = ag.warehouseAccount;
+  document.getElementById('wh-fullname').value = wh ? wh.name : '';
+  document.getElementById('wh-email').value = wh ? wh.email : '';
+  document.getElementById('wh-password').value = '';
+  document.getElementById('wh-password-confirm').value = '';
+  document.getElementById('wh-delete-btn').classList.toggle('hidden', !wh);
+
+  const agentsPwdContainer = document.getElementById('set-agents-passwords-list');
+  if (!ag.agents.length) {
+    agentsPwdContainer.innerHTML = '<div class="text-xs text-ios-muted">Nessun agente registrato.</div>';
+  } else {
+    agentsPwdContainer.innerHTML = ag.agents.map(a => `
+      <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-2xl bg-ios-bg border border-ios-sep">
+        <div class="min-w-0">
+          <div class="text-xs font-black text-ios-ink truncate">${a.name}</div>
+          <div class="text-[11px] text-ios-muted truncate">${a.email}</div>
+        </div>
+        <span class="text-[11px] font-bold ${a.isActive ? 'text-ios-greenDark' : 'text-ios-red'}">${a.isActive ? 'Attivo' : 'Bloccato'}</span>
+      </div>
+    `).join('');
+  }
+}
+
+async function saveAgencySettings(e) {
+  e.preventDefault();
+  try {
+    await updateAgencySettings({
+      name: document.getElementById('set-agency-name').value.trim(),
+      contact_email: document.getElementById('set-orders-email').value.trim()
+    });
+    await syncWorkspaceIntoAppState();
+    openBackendScreen();
+    showToast('Dati agenzia aggiornati su Supabase');
+  } catch (err) {
+    showToast(err.message || 'Errore aggiornamento dati agenzia');
+  }
+}
+
+function saveWarehouseAccount(e) {
+  e.preventDefault();
+  showToast('Per creare/modificare le credenziali Auth del Magazzino collegare la Edge Function dedicata su Supabase.');
+}
+
+function deleteWarehouseAccount() {
+  showToast('Operazione gestita dalla Edge Function account team.');
+}
+
+/* =====================================================================
+   3. VISTA CATALOGO FRONT-OFFICE & PUBBLICA + TRACCIAMENTO CONDIVISIONI
+===================================================================== */
+function openCatalogFromBackend() {
+  isAdminCatalogPreview = true;
+  openCatalogScreen();
+}
+
+function returnToBackendFromPreview() {
+  isAdminCatalogPreview = false;
+  openBackendScreen();
+}
+
+function openCatalogScreen() {
+  const ag = getCurrentAgency();
+  document.getElementById('view-auth').classList.add('hidden');
+  document.getElementById('view-backend').classList.add('hidden');
+  document.getElementById('view-catalog').classList.remove('hidden');
+
+  const previewBar = document.getElementById('cat-admin-preview-bar');
+  previewBar.classList.toggle('hidden', !isAdminCatalogPreview);
+  document.getElementById('cat-preview-agency-name').textContent = ag.name;
+
+  const switcher = document.getElementById('cat-catalog-switcher');
+  switcher.innerHTML = (ag.catalogs || []).map(c => `<option value="${c.id}" ${c.id === ag.activeCatalogId ? 'selected' : ''}>${c.name}</option>`).join('');
+
+  const activeAgent = getActiveCatalogAgent();
+  document.getElementById('cat-header-title').textContent = ag.name;
+  document.getElementById('cat-header-subtitle').textContent = activeAgent
+    ? `Catalogo • Agente: ${activeAgent.name}`
+    : 'Catalogo completo • Tutti i marchi';
+
+  populateCatalogFilters();
+  renderCatalogProducts();
+  updateAgentBanner();
+  lucide.createIcons();
+}
+
+function switchCatalogViewActiveCatalog(catId) {
+  const ag = getCurrentAgency();
+  ag.activeCatalogId = catId;
+  populateCatalogFilters();
+  renderCatalogProducts();
+}
+
+function getActiveCatalogAgent() {
+  const ag = getCurrentAgency();
+  if (appState.session && appState.session.role === 'agent') {
+    return ag.agents.find(a => a.id === appState.session.agentId) || null;
+  }
+  return null;
+}
+
+function populateCatalogFilters() {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const products = cat ? cat.products : [];
+
+  const sectors = ['Tutti', ...new Set(products.map(p => p.sectorCategory).filter(Boolean))];
+  const types = ['Tutte', ...new Set(products.map(p => p.productType).filter(Boolean))];
+  const brands = ['Tutti', ...new Set(products.map(p => p.brand).filter(Boolean))];
+
+  document.getElementById('cat-sector-pills').innerHTML = sectors.map(s => `
+    <button type="button" onclick="selectCatalogSector('${s}')" class="px-3 py-1 rounded-full text-xs font-bold shrink-0 transition ${catalogSelectedSector === s ? 'bg-ios-blue text-white' : 'bg-white border border-ios-hairline text-ios-ink'}">${s}</button>
+  `).join('');
+
+  document.getElementById('cat-type-pills').innerHTML = types.map(t => `
+    <button type="button" onclick="selectCatalogType('${t}')" class="px-3 py-1 rounded-full text-[11px] font-bold shrink-0 transition ${catalogSelectedType === t ? 'bg-ios-orange text-white' : 'bg-amber-50 border border-amber-200 text-amber-900'}">${t}</button>
+  `).join('');
+
+  document.getElementById('cat-brand-pills').innerHTML = brands.map(b => `
+    <button type="button" onclick="selectCatalogBrand('${b}')" class="px-3 py-1 rounded-full text-[11px] font-bold shrink-0 transition ${catalogSelectedBrand === b ? 'bg-ios-ink text-white' : 'bg-ios-bg text-ios-muted'}">${b}</button>
+  `).join('');
+}
+
+function selectCatalogSector(sec) {
+  catalogSelectedSector = sec;
+  populateCatalogFilters();
+  renderCatalogProducts();
+}
+
+function selectCatalogType(type) {
+  catalogSelectedType = type;
+  populateCatalogFilters();
+  renderCatalogProducts();
+}
+
+function selectCatalogBrand(brand) {
+  catalogSelectedBrand = brand;
+  populateCatalogFilters();
+  renderCatalogProducts();
+}
+
+function updateAgentBanner() {
+  const ag = getCurrentAgency();
+  const agent = getActiveCatalogAgent() || ag.agents[0];
+  document.getElementById('cat-agent-banner-name').textContent = agent ? agent.name : ag.name;
+  document.getElementById('cat-agent-banner-meta').textContent = `Contatto diretto: ${ag.ordersEmail || ag.adminEmail || ''}`;
+}
+
+function renderCatalogProducts() {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const q = (document.getElementById('cat-search-input')?.value || '').trim().toLowerCase();
+  const grid = document.getElementById('cat-products-grid');
+
+  const products = (cat ? cat.products : []).filter(p => {
+    if (catalogSelectedSector !== 'Tutti' && p.sectorCategory !== catalogSelectedSector) return false;
+    if (catalogSelectedType !== 'Tutte' && p.productType !== catalogSelectedType) return false;
+    if (catalogSelectedBrand !== 'Tutti' && p.brand !== catalogSelectedBrand) return false;
+    if (q && !(`${p.title} ${p.isbn} ${p.authors} ${p.brand} ${p.classes} ${p.sectorCategory} ${p.productType}`.toLowerCase().includes(q))) return false;
+    return true;
+  });
+
+  document.getElementById('cat-results-count').textContent = `${products.length} titoli disponibili`;
+
+  if (!products.length) {
+    grid.innerHTML = '<div class="col-span-full bg-white rounded-3xl border border-ios-sep p-6 text-center text-xs text-ios-muted">Nessun testo corrisponde ai filtri selezionati.</div>';
+    return;
+  }
+
+  grid.innerHTML = products.map(p => {
+    const orderable = isProductTypeOrderable(ag, p.productType);
+    return `
+      <article onclick="openProductDetail('${p.id}')" class="cursor-pointer bg-white rounded-3xl border border-ios-sep p-3.5 flex gap-3 hover:border-ios-blue transition shadow-2xs">
+        <img src="${(p.covers && p.covers[0]) || 'https://placehold.co/240x320/E5E5EA/636366?text=Libro'}" alt="${p.title}" class="w-20 h-28 object-cover rounded-2xl book-shadow shrink-0" />
+        <div class="min-w-0 flex-1 flex flex-col justify-between">
+          <div>
+            <div class="flex flex-wrap items-center gap-1">
+              <span class="text-[10px] font-extrabold bg-blue-50 text-ios-blue px-2 py-0.5 rounded-full">${p.brand || 'Editore'}</span>
+              <span class="text-[10px] font-bold bg-ios-bg text-ios-ink px-2 py-0.5 rounded-full">${p.sectorCategory || ''}</span>
+              <span class="text-[10px] font-bold bg-amber-50 text-amber-900 px-2 py-0.5 rounded-full">${p.productType || ''}</span>
+            </div>
+            <h3 class="text-sm font-black text-ios-ink leading-snug line-clamp-2 mt-1">${p.title}</h3>
+            <p class="text-[11px] text-ios-muted truncate mt-0.5">${p.authors || ''}</p>
+          </div>
+          <div class="flex items-center justify-between pt-1.5 border-t border-ios-sep">
+            <span class="text-[10px] font-mono text-ios-muted">${p.isbn || ''}</span>
+            ${orderable
+              ? `<button type="button" onclick="event.stopPropagation();openDirectOrderForProduct('${p.id}')" class="text-[10px] font-extrabold text-white bg-ios-orange hover:opacity-95 px-2.5 py-1 rounded-full">Ordina</button>`
+              : ''}
+          </div>
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+function shareFilteredCatalogView() {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const agent = getActiveCatalogAgent();
+  const shareUrl = cat
+    ? `${window.location.origin}${window.location.pathname}?catalog=${encodeURIComponent(cat.publicSlug || cat.id)}`
+    : window.location.href;
+
+  shareAndTrackCatalog({
+    agencyId: ag.id,
+    catalogId: cat ? cat.id : null,
+    agentId: agent ? agent.id : null,
+    title: cat ? `${ag.name} – ${cat.name}` : ag.name,
+    url: shareUrl
+  });
+}
+
+/* =====================================================================
+   4. SCHEDA PRODOTTO + CAROSELLO + INVIO ORDINE SU SUPABASE (public.orders)
+===================================================================== */
+function openProductDetail(prodId) {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const prod = cat ? cat.products.find(p => p.id === prodId) : null;
+  if (!prod) return;
+
+  activeDetailProductId = prod.id;
+  activeDetailSlideIdx = 0;
+
+  document.getElementById('detail-brand-badge').textContent = prod.brand || 'Editore';
+  document.getElementById('detail-sector-badge').textContent = prod.sectorCategory || 'Primaria';
+  document.getElementById('detail-type-badge').textContent = prod.productType || 'Scolastica';
+  document.getElementById('detail-classes-badge').textContent = prod.classes || 'Tutte le classi';
+  document.getElementById('detail-title').textContent = prod.title;
+  document.getElementById('detail-authors').textContent = prod.authors || '';
+  document.getElementById('detail-isbn').textContent = prod.isbn || '—';
+  document.getElementById('detail-description').textContent = prod.description || '';
+
+  const orderable = isProductTypeOrderable(ag, prod.productType);
+  document.getElementById('detail-order-cta-box').classList.toggle('hidden', !orderable);
+
+  const agent = getActiveCatalogAgent() || ag.agents[0];
+  document.getElementById('detail-agent-name').textContent = agent ? agent.name : ag.name;
+
+  buildDetailCarousel(prod);
+  renderDetailStars();
+  document.getElementById('product-detail-overlay').classList.remove('hidden');
+  lucide.createIcons();
+}
+
+function openDirectOrderForProduct(prodId) {
+  activeDetailProductId = prodId;
+  openOrderRequestModal();
+}
+
+function closeProductDetail() {
+  document.getElementById('product-detail-overlay').classList.add('hidden');
+}
+
+function buildDetailCarousel(prod) {
+  const covers = (prod.covers && prod.covers.length)
+    ? prod.covers
+    : ['https://placehold.co/320x440/007AFF/FFFFFF?text=Copertina'];
+  const img = document.getElementById('detail-cover-img');
+  img.src = covers[activeDetailSlideIdx] || covers[0];
+
+  const hasMulti = covers.length > 1;
+  document.getElementById('detail-carousel-prev').classList.toggle('hidden', !hasMulti);
+  document.getElementById('detail-carousel-next').classList.toggle('hidden', !hasMulti);
+
+  document.getElementById('detail-carousel-dots').innerHTML = hasMulti
+    ? covers.map((_, idx) => `<button type="button" onclick="goDetailSlide(${idx})" class="w-2 h-2 rounded-full ${idx === activeDetailSlideIdx ? 'bg-ios-blue' : 'bg-ios-hairline'}"></button>`).join('')
+    : '';
+}
+
+function stepDetailCarousel(delta) {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const prod = cat ? cat.products.find(p => p.id === activeDetailProductId) : null;
+  if (!prod || !prod.covers || prod.covers.length <= 1) return;
+  activeDetailSlideIdx = (activeDetailSlideIdx + delta + prod.covers.length) % prod.covers.length;
+  buildDetailCarousel(prod);
+}
+
+function goDetailSlide(idx) {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const prod = cat ? cat.products.find(p => p.id === activeDetailProductId) : null;
+  if (!prod) return;
+  activeDetailSlideIdx = idx;
+  buildDetailCarousel(prod);
+}
+
+function copyDetailIsbn() {
+  const isbn = document.getElementById('detail-isbn').textContent;
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(isbn).catch(() => {});
+  }
+  showToast('ISBN copiato: ' + isbn);
+}
+
+function shareSingleProduct() {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const prod = cat ? cat.products.find(p => p.id === activeDetailProductId) : null;
+  const agent = getActiveCatalogAgent();
+  const title = document.getElementById('detail-title').textContent;
+
+  shareAndTrackProduct({
+    agencyId: ag.id,
+    catalogId: cat ? cat.id : null,
+    productId: prod ? prod.id : activeDetailProductId,
+    agentId: agent ? agent.id : null,
+    title,
+    url: window.location.href
+  });
+}
+
+function renderDetailStars() {
+  const row = document.getElementById('detail-stars-row');
+  row.innerHTML = [1, 2, 3, 4, 5].map(n => `
+    <button type="button" onclick="rateActiveProduct(${n})" class="text-xl text-ios-orange hover:scale-110 transition">★</button>
+  `).join('');
+}
+
+function rateActiveProduct(stars) {
+  document.getElementById('detail-rating-summary').textContent = `Hai votato ${stars}/5 stelle`;
+  showToast(`Valutazione ${stars} ★ registrata`);
+}
+
+function openOrderRequestModal() {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const prod = cat ? cat.products.find(p => p.id === activeDetailProductId) : null;
+  if (!prod || !isProductTypeOrderable(ag, prod.productType)) return;
+  pendingOrderPhotoDataUrl = '';
+  document.getElementById('order-modal-cover').src = (prod.covers && prod.covers[0]) || '';
+  document.getElementById('order-modal-title').textContent = prod.title;
+  document.getElementById('order-modal-isbn').textContent = 'ISBN: ' + (prod.isbn || '—');
+  document.getElementById('order-qty').value = 1;
+  document.getElementById('order-school').value = '';
+  document.getElementById('modal-order-request').classList.remove('hidden');
+  lucide.createIcons();
+}
+
+function handleOrderPhotoSelect(e) {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = ev => {
+    pendingOrderPhotoDataUrl = ev.target.result;
+    document.getElementById('order-modal-cover').src = pendingOrderPhotoDataUrl;
+    showToast('Foto copertina acquisita');
+  };
+  reader.readAsDataURL(file);
+}
+
+async function submitOrderRequest(e) {
+  e.preventDefault();
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const prod = cat ? cat.products.find(p => p.id === activeDetailProductId) : null;
+  if (!prod || !ag.id) return;
+
+  const qty = Number(document.getElementById('order-qty').value || 1);
+  const teacher = document.getElementById('order-teacher').value.trim();
+  const school = document.getElementById('order-school').value.trim();
+  const comune = document.getElementById('order-comune').value.trim();
+
+  try {
+    await submitProductCopyOrder({
+      agencyId: ag.id,
+      productId: prod.id,
+      quantity: qty,
+      customerName: teacher,
+      customerContact: `${school} (${comune})`,
+      notes: JSON.stringify({ school, comune, photo: pendingOrderPhotoDataUrl || '' })
+    });
+
+    if (appState.session) {
+      await syncWorkspaceIntoAppState();
+    }
+    closeModal('modal-order-request');
+    showToast('Richiesta inviata e salvata su Supabase!');
+  } catch (err) {
+    showToast(err.message || 'Errore durante l’invio della richiesta');
+  }
+}
+
+function openAgentContactModal(withBookContext) {
+  const ag = getCurrentAgency();
+  const agent = getActiveCatalogAgent() || ag.agents[0];
+  const name = agent ? agent.name : ag.name;
+  const phone = agent ? agent.phone : '';
+  const wa = agent ? agent.whatsapp : '';
+  const email = agent ? agent.email : (ag.ordersEmail || ag.adminEmail);
+
+  document.getElementById('contact-agent-name').textContent = name;
+  document.getElementById('contact-agent-zones').textContent = 'Referente catalogo';
+
+  const bookTitle = withBookContext ? document.getElementById('detail-title').textContent : '';
+  const msg = encodeURIComponent(bookTitle ? `Buongiorno, vorrei informazioni sul testo "${bookTitle}".` : `Buongiorno, vorrei informazioni sul catalogo ${ag.name}.`);
+
+  const actions = [];
+  if (phone) {
+    actions.push(`<button type="button" onclick="trackAgencyPhoneContact({ agencyId: '${ag.id}', agentId: ${agent ? `'${agent.id}'` : 'null'}, phoneNumber: '${phone}' })" class="w-full py-3 rounded-2xl bg-ios-blue text-white font-extrabold text-xs text-center">Chiama (${phone})</button>`);
+  }
+  if (wa) {
+    const waNum = wa.replace(/[^\d]/g, '');
+    actions.push(`<a href="https://wa.me/${waNum}?text=${msg}" target="_blank" class="w-full py-3 rounded-2xl bg-ios-green text-white font-extrabold text-xs text-center">Scrivi su WhatsApp</a>`);
+  }
+  if (email) {
+    actions.push(`<a href="mailto:${email}?subject=Richiesta%20Catalogo&body=${msg}" class="w-full py-3 rounded-2xl bg-ios-bg border border-ios-hairline text-ios-ink font-extrabold text-xs text-center">Invia Email (${email})</a>`);
+  }
+  document.getElementById('contact-agent-actions').innerHTML = actions.join('');
+  document.getElementById('modal-agent-contact').classList.remove('hidden');
+}
+
+function closeModal(id) {
+  const el = document.getElementById(id);
+  if (el) el.classList.add('hidden');
+}
+
+/* =====================================================================
+   AVVIO INIZIALE: LINK PUBBLICO (?catalog=...) O RIPRISTINO SESSIONE AUTH
+===================================================================== */
+window.addEventListener('DOMContentLoaded', async () => {
+  loadRememberedCredentials();
+
+  // 1. Controlla se l'utente ha aperto un link pubblico condiviso (?catalog=slug_o_id)
+  const { catalogParam } = getCatalogRouteParamsFromUrl();
+  if (catalogParam) {
+    try {
+      const pub = await loadPublicOrAgentCatalogView(catalogParam);
+      const mappedPublicAgency = mapWorkspaceToUiAgency({
+        agency: pub.agency,
+        catalogs: [pub.catalog],
+        products: pub.products,
+        teamProfiles: [],
+        orders: []
+      }, pub.catalog.id);
+
+      appState.agencies = [mappedPublicAgency];
+      appState.session = null;
+      isAdminCatalogPreview = false;
+      openCatalogScreen();
+      document.getElementById('cat-logout-btn').classList.add('hidden');
+      lucide.createIcons();
+      return;
+    } catch (err) {
+      showToast(err.message || 'Catalogo pubblico non disponibile');
+    }
+  }
+
+  // 2. Altrimenti ripristina eventuale sessione attiva su Supabase Auth
+  const ctx = await restorePortalSession();
+  if (ctx && ctx.profile) {
+    const uiRole = ctx.profile.role === 'agency_admin' ? 'admin' : ctx.profile.role;
+    appState.session = {
+      role: uiRole,
+      agencyId: ctx.profile.agency_id,
+      agentId: uiRole === 'agent' ? ctx.profile.id : null
+    };
+    await syncWorkspaceIntoAppState();
+
+    if (uiRole === 'admin' || uiRole === 'warehouse') {
+      openBackendScreen();
+    } else {
+      openCatalogScreen();
+    }
+  }
+
+  lucide.createIcons();
+});
