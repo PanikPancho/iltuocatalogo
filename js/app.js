@@ -268,7 +268,7 @@ function saveRememberedCredentials(email, remember) {
     }
   } catch (e) {}
 }
-
+window.restorePortalSession = restorePortalSession;
 async function applySupabaseSessionContext(sessionCtx) {
   if (!sessionCtx || !sessionCtx.profile) return null;
   const uiRole = sessionCtx.profile.role === 'agency_admin' ? 'admin' : sessionCtx.profile.role;
