@@ -721,4 +721,4 @@ async function moveBackendProduct(prodId, delta) {
   if (!cat) return;
   const idx = cat.products.findIndex(p => p.id === prodId);
   const targetIdx = idx + delta;
-  if (idx < 0 || targetIdx < 0 || targetIdx >= cat.products.length) return;
+  if (idx < 0 || targetIdx < 0 || targetIdx >= cat.products.length) return;}
