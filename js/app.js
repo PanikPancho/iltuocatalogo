@@ -191,7 +191,9 @@ function mapWorkspaceToUiAgency(ws, prevActiveCatalogId = null) {
   return {
     id: agRow.id,
     name: agRow.name || 'Agenzia',
-    piva: '',
+    piva: agRow.vat_number || '',
+    address: agRow.address || '',
+    phone: agRow.phone || '',
     adminName: adminProf.full_name || agRow.name || '',
     adminEmail: adminProf.email || agRow.contact_email || '',
     ordersEmail: agRow.contact_email || adminProf.email || '',
@@ -374,6 +376,7 @@ async function handleRegisterAgency(e) {
     try {
       const res = await registerNewAgencyAccount({
         agencyName: name,
+        vatNumber: pivaRaw,
         fullName: adminName,
         email: adminEmail,
         password: pwd
@@ -436,7 +439,7 @@ function openBackendScreen() {
   document.getElementById('be-agency-title').textContent = ag.name;
   document.getElementById('be-agency-subtitle').textContent = isWarehouse
     ? `Referente Magazzino: ${ag.warehouseAccount ? ag.warehouseAccount.name : ''} • Solo Ordini e Analisi`
-    : `Email: ${ag.ordersEmail || ag.adminEmail || '—'} • Referente: ${ag.adminName}`;
+    : `P.IVA ${ag.piva || '—'} • Email: ${ag.ordersEmail || ag.adminEmail || '—'} • Referente: ${ag.adminName}`;
 
   document.getElementById('be-preview-catalog-btn').classList.toggle('hidden', isWarehouse);
   document.getElementById('be-nav-tabs').classList.toggle('hidden', isWarehouse);
@@ -1460,11 +1463,12 @@ async function saveAgencySettings(e) {
   try {
     await updateAgencySettings({
       name: document.getElementById('set-agency-name').value.trim(),
+      vat_number: document.getElementById('set-agency-piva').value.trim().toUpperCase(),
       contact_email: document.getElementById('set-orders-email').value.trim()
     });
     await syncWorkspaceIntoAppState();
     openBackendScreen();
-    showToast('Dati agenzia aggiornati su Supabase');
+    showToast('Dati agenzia e P.IVA aggiornati su Supabase');
   } catch (err) {
     showToast(err.message || 'Errore aggiornamento dati agenzia');
   }
