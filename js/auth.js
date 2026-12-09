@@ -1,6 +1,6 @@
-// js/auth.js
-// Autenticazione unificata, registrazione agenzia, controllo ruoli e stato account
-
+// ============================================================================
+// js/auth.js – Autenticazione unificata, registrazione agenzia e ruoli
+// ============================================================================
 (function () {
   const ALLOWED_ROLES = ['agency_admin', 'agent', 'warehouse'];
 
@@ -33,7 +33,7 @@
 
     const { data: existingProfile, error: profSelectError } = await sb
       .from('profiles')
-      .select('id, agency_id, full_name, email, role, is_active')
+      .select('id, agency_id, full_name, email, role, is_active, created_at')
       .eq('id', user.id)
       .maybeSingle();
 
@@ -82,7 +82,7 @@
         },
         { onConflict: 'id' }
       )
-      .select('id, agency_id, full_name, email, role, is_active')
+      .select('id, agency_id, full_name, email, role, is_active, created_at')
       .single();
 
     if (profileError) {
@@ -185,7 +185,7 @@
 
     const { data: agency, error: agencyError } = await sb
       .from('agencies')
-      .select('id, name, vat_number, address, phone, contact_email, status, created_at')
+      .select('id, name, vat_number, address, phone, contact_email, status, can_order_default, max_agents, max_catalogs, created_at')
       .eq('id', profile.agency_id)
       .single();
 
@@ -229,7 +229,7 @@
 
     const { data: agency } = await sb
       .from('agencies')
-      .select('id, name, vat_number, address, phone, contact_email, status, created_at')
+      .select('id, name, vat_number, address, phone, contact_email, status, can_order_default, max_agents, max_catalogs, created_at')
       .eq('id', profile.agency_id)
       .maybeSingle();
 
