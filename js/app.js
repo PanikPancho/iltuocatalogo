@@ -320,16 +320,27 @@ async function restorePortalSession() {
 }
 window.restorePortalSession = restorePortalSession;
 
-async function handleLoginSubmit(e) {
+
+asasync function handleLoginSubmit(e) {
   e.preventDefault();
   const btn = document.getElementById('btn-auth-login-submit');
   const email = document.getElementById('login-email').value.trim();
   const password = document.getElementById('login-password').value;
   const remember = document.getElementById('login-remember').checked;
 
-  await runGuardedAction(btn, async () => {
+  const runAction = typeof window.runGuardedAction === 'function' ? window.runGuardedAction : execGuarded;
+
+  await runAction(btn, async () => {
     try {
-     const ctx = await window.authModule.loginUser(email, password);
+      const loginFn =
+        (window.authModule && typeof window.authModule.loginUser === 'function' && window.authModule.loginUser) ||
+        (typeof window.loginUser === 'function' && window.loginUser);
+
+      if (!loginFn) {
+        throw new Error('Modulo auth non caricato: verifica js/auth.js in index.html.');
+      }
+
+      const ctx = await loginFn(email, password);
       saveRememberedCredentials(email, remember);
       await applySupabaseSessionContext(ctx);
     } catch (err) {
@@ -338,6 +349,8 @@ async function handleLoginSubmit(e) {
   }, 'Accesso in corso...');
 }
 window.handleLoginSubmit = handleLoginSubmit;
+
+
 
 function openPasswordRecoveryModal() {
   document.getElementById('rec-email').value = document.getElementById('login-email').value || '';
