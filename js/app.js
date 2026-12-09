@@ -329,7 +329,7 @@ async function handleLoginSubmit(e) {
 
   await runGuardedAction(btn, async () => {
     try {
-      const ctx = await loginPortalUser(email, password);
+     const ctx = await window.authModule.loginUser(email, password);
       saveRememberedCredentials(email, remember);
       await applySupabaseSessionContext(ctx);
     } catch (err) {
