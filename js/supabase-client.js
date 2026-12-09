@@ -15,57 +15,71 @@ window.getSupabaseClient = function getSupabaseClient() {
   }
   return null;
 };
-/**
- * Traduce gli errori Supabase Auth, PostgREST e PostgreSQL/RLS in messaggi chiari in italiano.
- */
-function mapSupabaseErrorToItalian(error) {
-  if (!error) return 'Si è verificato un errore imprevisto.';
-  const msg = String(error.message || '').toLowerCase();
-
-  if (msg.includes('invalid login credentials')) {
-    return 'Email o password non corretti.';
-  }
-  if (msg.includes('email not confirmed')) {
-    return 'Conferma prima il tuo indirizzo email tramite il link ricevuto.';
-  }
-  if (msg.includes('user already registered')) {
-    return 'Esiste già un account registrato con questa email.';
-  }
-  if (msg.includes('too many requests')) {
-    return 'Troppi tentativi ravvicinati. Attendi qualche minuto e riprova.';
-  }
-  if (error.code === '42501') {
-    return 'Permesso negato dalle regole di sicurezza (RLS) per questo ruolo.';
-  }
-  if (error.code === '23505') {
-    return 'Esiste già un elemento con gli stessi dati univoci.';
-  }
-  if (error.code === '23503') {
-    return 'Impossibile completare l’operazione: esistono dati collegati.';
-  }
-  return `Errore: ${error.message}`;
-}
-
-/**
- * Impedisce invii doppi durante le chiamate asincrone verso Supabase.
- */
-async function runGuardedAction(buttonEl, asyncFn, loadingLabel = 'Attendere...') {
-  if (buttonEl && buttonEl.dataset.submitting === 'true') return null;
-
-  const originalText = buttonEl ? buttonEl.textContent : '';
-  if (buttonEl) {
-    buttonEl.dataset.submitting = 'true';
-    buttonEl.disabled = true;
-    buttonEl.textContent = loadingLabel;
+window.sbClient = clientInstance;
+    return clientInstance;
   }
 
-  try {
-    return await asyncFn();
-  } finally {
-    if (buttonEl) {
-      buttonEl.dataset.submitting = 'false';
-      buttonEl.disabled = false;
-      buttonEl.textContent = originalText;
+  function getSupabaseClient() {
+    const sb = createClientIfAvailable();
+    if (!sb) {
+      throw new Error('SDK Supabase non caricato o configurazione mancante in js/supabase-client.js.');
+    }
+    return sb;
+  }
+
+  function mapSupabaseErrorToItalian(err) {
+    if (!err) return 'Si è verificato un errore imprevisto.';
+    const raw = typeof err === 'string' ? err : (err.message || err.error_description || '');
+    const msg = raw.toLowerCase();
+
+    if (msg.includes('invalid login credentials') || msg.includes('invalid_credentials')) {
+      return 'Email o password non corretti.';
+    }
+    if (msg.includes('email not confirmed')) {
+      return 'Conferma il tuo indirizzo email tramite il link ricevuto prima di accedere.';
+    }
+    if (msg.includes('user already registered') || msg.includes('already exists')) {
+      return 'Questo indirizzo email è già registrato.';
+    }
+    if (msg.includes('password should be at least')) {
+      return 'La password non rispetta i requisiti minimi di sicurezza.';
+    }
+    if (msg.includes('row-level security') || msg.includes('permission denied') || msg.includes('42501')) {
+      return 'Operazione non consentita dai permessi di sicurezza (RLS) su Supabase.';
+    }
+    if (msg.includes('duplicate key') || msg.includes('23505')) {
+      return 'Esiste già un record con questi dati univoci.';
+    }
+    if (msg.includes('foreign key') || msg.includes('23503')) {
+      return 'Impossibile completare l’operazione: dato collegato mancante o non valido.';
+    }
+    if (msg.includes('network') || msg.includes('failed to fetch')) {
+      return 'Errore di rete durante la comunicazione con Supabase.';
+    }
+
+    return raw || 'Errore durante l’operazione su Supabase.';
+  }
+
+  async function runGuardedAction(btn, fn, loadingLabel) {
+    const originalText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      if (loadingLabel) btn.textContent = loadingLabel;
+    }
+    try {
+      return await fn();
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        if (loadingLabel && originalText) btn.textContent = originalText;
+      }
     }
   }
-}
+
+  createClientIfAvailable();
+
+  window.getSupabaseClient = getSupabaseClient;
+  window.mapSupabaseErrorToItalian = mapSupabaseErrorToItalian;
+  window.translateSupabaseError = mapSupabaseErrorToItalian;
+  window.runGuardedAction = runGuardedAction;
+})();
