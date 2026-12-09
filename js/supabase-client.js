@@ -7,7 +7,14 @@ const SUPABASE_ANON_KEY = 'sb_publishable_Jl4QEtIGe3WeSrZNzAaG4w_o_Zp1JdB';
 window.sbClient = window.supabase
   ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
   : null;
-
+window.getSupabaseClient = function getSupabaseClient() {
+  if (window.sbClient) return window.sbClient;
+  if (window.supabase && typeof window.supabase.createClient === 'function' && window.SUPABASE_URL && window.SUPABASE_ANON_KEY) {
+    window.sbClient = window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_ANON_KEY);
+    return window.sbClient;
+  }
+  return null;
+};
 /**
  * Traduce gli errori Supabase Auth, PostgREST e PostgreSQL/RLS in messaggi chiari in italiano.
  */
