@@ -321,7 +321,7 @@ async function restorePortalSession() {
 window.restorePortalSession = restorePortalSession;
 
 
-asasync function handleLoginSubmit(e) {
+async function handleLoginSubmit(e) {
   e.preventDefault();
   const btn = document.getElementById('btn-auth-login-submit');
   const email = document.getElementById('login-email').value.trim();
