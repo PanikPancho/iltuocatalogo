@@ -1,6 +1,6 @@
 // ============================================================================
 // BLOCCO 4 – CATALOGO PUBBLICO / AGENTE & INVIO ORDINI (public.orders)
-// Dipendenze: js/supabase-client.js, js/tracking.js, js/auth.js
+// Allineato allo schema reale di public.catalogs, public.products e public.orders
 // ============================================================================
 
 window.publicCatalogState = {
@@ -9,9 +9,14 @@ window.publicCatalogState = {
   products: []
 };
 
-/**
- * Legge eventuali parametri dall'URL (es. ?catalog=ID_O_SLUG oppure ?agency=ID).
- */
+function getCatalogSb() {
+  if (typeof window.getSupabaseClient === 'function') {
+    return window.getSupabaseClient();
+  }
+  if (window.sbClient) return window.sbClient;
+  throw new Error('Client Supabase non inizializzato.');
+}
+
 function getCatalogRouteParamsFromUrl() {
   const params = new URLSearchParams(window.location.search);
   return {
@@ -21,38 +26,31 @@ function getCatalogRouteParamsFromUrl() {
   };
 }
 
-/**
- * Carica un catalogo pubblicato (per id o public_slug) e tutti i suoi prodotti,
- * funzionando sia per gli agenti autenticati sia per i visitatori pubblici.
- */
-async function loadPublicOrAgentCatalogView(catalogIdOrSlug) {
-  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
-  const target = String(catalogIdOrSlug || '').trim();
+async function loadPublicOrAgentCatalogView(catalogId) {
+  const sb = getCatalogSb();
+  const target = String(catalogId || '').trim();
   if (!target) throw new Error('Identificativo catalogo mancante.');
 
-  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(target);
-  const query = window.sbClient
+  const { data: catalog, error: catError } = await sb
     .from('catalogs')
-    .select('*')
-    .eq('is_published', true);
-
-  const { data: catalog, error: catError } = isUuid
-    ? await query.eq('id', target).single()
-    : await query.eq('public_slug', target).single();
+    .select('id, agency_id, title, sector_category, is_published, created_at')
+    .eq('is_published', true)
+    .eq('id', target)
+    .single();
 
   if (catError || !catalog) {
     throw new Error('Catalogo non trovato o non ancora pubblicato.');
   }
 
   const [resAgency, resProducts] = await Promise.all([
-    window.sbClient
+    sb
       .from('agencies')
       .select('id, name, contact_email, status, can_order_default')
       .eq('id', catalog.agency_id)
       .single(),
-    window.sbClient
+    sb
       .from('products')
-      .select('*')
+      .select('id, agency_id, catalog_id, title, product_type, order_enabled, images_json, sort_order, created_at')
       .eq('catalog_id', catalog.id)
       .order('sort_order', { ascending: true })
   ]);
@@ -77,14 +75,8 @@ async function loadPublicOrAgentCatalogView(catalogIdOrSlug) {
 }
 
 /**
- * Invia un ordine / richiesta copie su public.orders (sia da agente loggato sia da cliente pubblico).
- * @param {Object} orderInput
- * @param {string} orderInput.agencyId
- * @param {string} orderInput.productId
- * @param {number} orderInput.quantity
- * @param {string} orderInput.customerName
- * @param {string} [orderInput.customerContact]
- * @param {string} [orderInput.notes]
+ * Invia un ordine / richiesta copie su public.orders
+ * Colonne reali: agency_id, agent_id, product_id, quantity, status, notes
  */
 async function submitProductCopyOrder({
   agencyId,
@@ -94,7 +86,7 @@ async function submitProductCopyOrder({
   customerContact = '',
   notes = ''
 }) {
-  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
+  const sb = getCatalogSb();
 
   const cleanQty = Number(quantity || 0);
   const cleanCustomer = String(customerName || '').trim();
@@ -112,21 +104,38 @@ async function submitProductCopyOrder({
   const authUser = window.currentAuthContext?.user || null;
   const authProfile = window.currentAuthContext?.profile || null;
 
+  let extraObj = {};
+  if (typeof notes === 'string' && notes.trim().startsWith('{')) {
+    try {
+      extraObj = JSON.parse(notes);
+    } catch (_) {
+      extraObj = { rawNotes: notes.trim() };
+    }
+  } else if (notes) {
+    extraObj = { rawNotes: String(notes).trim() };
+  }
+
+  const serializedNotes = JSON.stringify({
+    teacher: cleanCustomer,
+    contact: String(customerContact || '').trim(),
+    school: extraObj.school || String(customerContact || '').trim(),
+    comune: extraObj.comune || '',
+    photo: extraObj.photo || ''
+  });
+
   const payload = {
     agency_id: agencyId,
     product_id: productId,
     agent_id: authProfile?.role === 'agent' ? authUser.id : null,
     quantity: Math.floor(cleanQty),
-    customer_name: cleanCustomer,
-    customer_contact: String(customerContact || '').trim() || null,
-    notes: String(notes || '').trim() || null,
+    notes: serializedNotes,
     status: 'new'
   };
 
-  const { data, error } = await window.sbClient
+  const { data, error } = await sb
     .from('orders')
     .insert(payload)
-    .select('*')
+    .select('id, agency_id, product_id, quantity, status, created_at')
     .single();
 
   if (error) {
