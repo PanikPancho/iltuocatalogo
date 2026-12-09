@@ -1,6 +1,7 @@
 // ============================================================================
 // BLOCCO 3 – BACKEND AGENZIA & MAGAZZINO (CATALOGHI, PRODOTTI, TEAM, ORDINI)
-// Dipendenze: js/supabase-client.js, js/auth.js (window.currentAuthContext)
+// Allineato allo schema reale di public.agencies, public.catalogs,
+// public.products, public.profiles e public.orders
 // ============================================================================
 
 window.agencyWorkspaceState = {
@@ -11,9 +12,14 @@ window.agencyWorkspaceState = {
   orders: []
 };
 
-/**
- * Helper interno per recuperare l'agency_id corrente in sicurezza.
- */
+function getBackendSb() {
+  if (typeof window.getSupabaseClient === 'function') {
+    return window.getSupabaseClient();
+  }
+  if (window.sbClient) return window.sbClient;
+  throw new Error('Client Supabase non inizializzato.');
+}
+
 function getCurrentAgencyIdOrThrow() {
   const agencyId = window.currentAuthContext?.profile?.agency_id;
   if (!agencyId) {
@@ -22,20 +28,16 @@ function getCurrentAgencyIdOrThrow() {
   return agencyId;
 }
 
-/**
- * Carica in parallelo tutti i dati operativi dell'agenzia corrente
- * (agenzia, cataloghi, prodotti, profili team e ordini).
- */
 async function loadAgencyWorkspaceData() {
-  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
+  const sb = getBackendSb();
   const agencyId = getCurrentAgencyIdOrThrow();
 
   const [resAgency, resCatalogs, resProducts, resTeam, resOrders] = await Promise.all([
-    window.sbClient.from('agencies').select('*').eq('id', agencyId).single(),
-    window.sbClient.from('catalogs').select('*').eq('agency_id', agencyId).order('created_at', { ascending: false }),
-    window.sbClient.from('products').select('*').eq('agency_id', agencyId).order('sort_order', { ascending: true }),
-    window.sbClient.from('profiles').select('*').eq('agency_id', agencyId).order('created_at', { ascending: false }),
-    window.sbClient.from('orders').select('*').eq('agency_id', agencyId).order('created_at', { ascending: false })
+    sb.from('agencies').select('*').eq('id', agencyId).single(),
+    sb.from('catalogs').select('*').eq('agency_id', agencyId).order('created_at', { ascending: false }),
+    sb.from('products').select('*').eq('agency_id', agencyId).order('sort_order', { ascending: true }),
+    sb.from('profiles').select('*').eq('agency_id', agencyId).order('created_at', { ascending: false }),
+    sb.from('orders').select('*').eq('agency_id', agencyId).order('created_at', { ascending: false })
   ]);
 
   const firstErr = resAgency.error || resCatalogs.error || resProducts.error || resTeam.error || resOrders.error;
@@ -59,15 +61,22 @@ async function loadAgencyWorkspaceData() {
 }
 
 // ============================================================================
-// 1. AGGIORNAMENTO IMPOSTAZIONI AGENZIA
+// 1. AGGIORNAMENTO IMPOSTAZIONI AGENZIA (public.agencies)
 // ============================================================================
 async function updateAgencySettings(patch) {
-  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
+  const sb = getBackendSb();
   const agencyId = getCurrentAgencyIdOrThrow();
 
-  const { data, error } = await window.sbClient
+  const allowedPatch = {};
+  if (typeof patch.name === 'string' && patch.name.trim()) allowedPatch.name = patch.name.trim();
+  if (typeof patch.vat_number === 'string') allowedPatch.vat_number = patch.vat_number.trim().toUpperCase() || null;
+  if (typeof patch.contact_email === 'string' && patch.contact_email.trim()) allowedPatch.contact_email = patch.contact_email.trim().toLowerCase();
+  if (typeof patch.address === 'string') allowedPatch.address = patch.address.trim() || null;
+  if (typeof patch.phone === 'string') allowedPatch.phone = patch.phone.trim() || null;
+
+  const { data, error } = await sb
     .from('agencies')
-    .update(patch)
+    .update(allowedPatch)
     .eq('id', agencyId)
     .select('*')
     .single();
@@ -80,20 +89,17 @@ async function updateAgencySettings(patch) {
 }
 
 // ============================================================================
-// 2. CRUD CATALOGHI (public.catalogs)
+// 2. CRUD CATALOGHI (public.catalogs: id, agency_id, title, sector_category, is_published)
 // ============================================================================
 async function saveCatalogRecord(catalogPayload, catalogId = null) {
-  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
+  const sb = getBackendSb();
   const agencyId = getCurrentAgencyIdOrThrow();
 
   const cleanPayload = {
     agency_id: agencyId,
     title: String(catalogPayload.title || '').trim(),
-    description: catalogPayload.description ?? null,
-    sector_category: String(catalogPayload.sector_category || '').trim() || null,
-    cover_image_url: catalogPayload.cover_image_url ?? null,
-    is_published: Boolean(catalogPayload.is_published ?? true),
-    public_slug: catalogPayload.public_slug ?? null
+    sector_category: String(catalogPayload.sector_category || 'Primaria').trim(),
+    is_published: Boolean(catalogPayload.is_published ?? true)
   };
 
   if (!cleanPayload.title) {
@@ -101,7 +107,7 @@ async function saveCatalogRecord(catalogPayload, catalogId = null) {
   }
 
   if (catalogId) {
-    const { data, error } = await window.sbClient
+    const { data, error } = await sb
       .from('catalogs')
       .update(cleanPayload)
       .eq('id', catalogId)
@@ -114,13 +120,12 @@ async function saveCatalogRecord(catalogPayload, catalogId = null) {
     return data;
   }
 
-  // Controllo limite massimo cataloghi configurato sull'agenzia
   const maxCatalogs = window.agencyWorkspaceState.agency?.max_catalogs;
   if (typeof maxCatalogs === 'number' && maxCatalogs > 0 && window.agencyWorkspaceState.catalogs.length >= maxCatalogs) {
     throw new Error(`Hai raggiunto il limite massimo di ${maxCatalogs} cataloghi per questa agenzia.`);
   }
 
-  const { data, error } = await window.sbClient
+  const { data, error } = await sb
     .from('catalogs')
     .insert(cleanPayload)
     .select('*')
@@ -132,10 +137,10 @@ async function saveCatalogRecord(catalogPayload, catalogId = null) {
 }
 
 async function deleteCatalogRecord(catalogId) {
-  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
+  const sb = getBackendSb();
   const agencyId = getCurrentAgencyIdOrThrow();
 
-  const { error } = await window.sbClient
+  const { error } = await sb
     .from('catalogs')
     .delete()
     .eq('id', catalogId)
@@ -147,24 +152,35 @@ async function deleteCatalogRecord(catalogId) {
 }
 
 // ============================================================================
-// 3. CRUD PRODOTTI (public.products)
+// 3. CRUD PRODOTTI (public.products: id, agency_id, catalog_id, title, product_type, order_enabled, images_json, sort_order)
 // ============================================================================
 async function saveProductRecord(productPayload, productId = null) {
-  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
+  const sb = getBackendSb();
   const agencyId = getCurrentAgencyIdOrThrow();
+
+  const covers = Array.isArray(productPayload.images)
+    ? productPayload.images
+    : Array.isArray(productPayload.covers)
+    ? productPayload.covers
+    : [];
+
+  const meta = {
+    isbn: productPayload.isbn || productPayload.specs?.isbn || '',
+    brand: productPayload.brand || productPayload.specs?.brand || '',
+    sectorCategory: productPayload.sectorCategory || productPayload.specs?.sectorCategory || 'Primaria',
+    classes: productPayload.classes || productPayload.specs?.classes || '',
+    authors: productPayload.authors || productPayload.specs?.authors || productPayload.subtitle || '',
+    description: productPayload.description || ''
+  };
 
   const cleanPayload = {
     agency_id: agencyId,
     catalog_id: productPayload.catalog_id,
     title: String(productPayload.title || '').trim(),
-    subtitle: productPayload.subtitle ?? null,
-    description: productPayload.description ?? null,
-    product_type: String(productPayload.product_type || '').trim() || null,
-    price_label: productPayload.price_label ?? null,
-    images: Array.isArray(productPayload.images) ? productPayload.images : [],
-    specs: productPayload.specs && typeof productPayload.specs === 'object' ? productPayload.specs : {},
-    sort_order: Number(productPayload.sort_order ?? 0),
-    order_enabled: Boolean(productPayload.order_enabled ?? true)
+    product_type: String(productPayload.product_type || 'Scolastica').trim(),
+    order_enabled: Boolean(productPayload.order_enabled ?? false),
+    images_json: { covers, meta },
+    sort_order: Number(productPayload.sort_order ?? 0)
   };
 
   if (!cleanPayload.catalog_id) {
@@ -175,7 +191,7 @@ async function saveProductRecord(productPayload, productId = null) {
   }
 
   if (productId) {
-    const { data, error } = await window.sbClient
+    const { data, error } = await sb
       .from('products')
       .update(cleanPayload)
       .eq('id', productId)
@@ -188,7 +204,7 @@ async function saveProductRecord(productPayload, productId = null) {
     return data;
   }
 
-  const { data, error } = await window.sbClient
+  const { data, error } = await sb
     .from('products')
     .insert(cleanPayload)
     .select('*')
@@ -200,10 +216,10 @@ async function saveProductRecord(productPayload, productId = null) {
 }
 
 async function deleteProductRecord(productId) {
-  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
+  const sb = getBackendSb();
   const agencyId = getCurrentAgencyIdOrThrow();
 
-  const { error } = await window.sbClient
+  const { error } = await sb
     .from('products')
     .delete()
     .eq('id', productId)
@@ -215,18 +231,18 @@ async function deleteProductRecord(productId) {
 }
 
 // ============================================================================
-// 4. GESTIONE TEAM AGENZIA (AGENTI & MAGAZZINO SU public.profiles)
+// 4. GESTIONE TEAM AGENZIA (public.profiles)
 // ============================================================================
 async function updateTeamMemberProfile(profileId, patch) {
-  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
+  const sb = getBackendSb();
   const agencyId = getCurrentAgencyIdOrThrow();
 
   const allowedPatch = {};
-  if (typeof patch.full_name === 'string') allowedPatch.full_name = patch.full_name.trim();
+  if (typeof patch.full_name === 'string' && patch.full_name.trim()) allowedPatch.full_name = patch.full_name.trim();
   if (typeof patch.is_active === 'boolean') allowedPatch.is_active = patch.is_active;
   if (patch.role === 'agent' || patch.role === 'warehouse') allowedPatch.role = patch.role;
 
-  const { data, error } = await window.sbClient
+  const { data, error } = await sb
     .from('profiles')
     .update(allowedPatch)
     .eq('id', profileId)
@@ -240,10 +256,10 @@ async function updateTeamMemberProfile(profileId, patch) {
 }
 
 // ============================================================================
-// 5. GESTIONE ORDINI / RICHIESTE COPIE LATO AGENZIA & MAGAZZINO (public.orders)
+// 5. GESTIONE ORDINI / RICHIESTE COPIE (public.orders)
 // ============================================================================
 async function updateOrderStatus(orderId, nextStatus, warehouseNotes = null) {
-  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
+  const sb = getBackendSb();
   const agencyId = getCurrentAgencyIdOrThrow();
 
   const patch = { status: nextStatus };
@@ -251,7 +267,7 @@ async function updateOrderStatus(orderId, nextStatus, warehouseNotes = null) {
     patch.notes = String(warehouseNotes).trim();
   }
 
-  const { data, error } = await window.sbClient
+  const { data, error } = await sb
     .from('orders')
     .update(patch)
     .eq('id', orderId)
