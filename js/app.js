@@ -465,7 +465,15 @@ function cancelPendingVerification() {
 window.cancelPendingVerification = cancelPendingVerification;
 
 async function logoutToAuth() {
-  await logoutPortalUser();
+  try {
+    if (window.authModule && typeof window.authModule.logoutUser === 'function') {
+      await window.authModule.logoutUser();
+    } else if (typeof window.logoutUser === 'function') {
+      await window.logoutUser();
+    }
+  } catch (err) {
+    console.warn('Errore durante il logout:', err);
+  }
   appState.session = null;
   appState.agencies = [];
   isAdminCatalogPreview = false;
