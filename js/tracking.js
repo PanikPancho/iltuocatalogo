@@ -1,7 +1,7 @@
 // ============================================================================
-// TRACCIAMENTO EVENTI (CONDIVISIONI ANONIME/PUBBLICHE & CONTATTI TELEFONICI)
+// TRACCIAMENTO EVENTI (CONDIVISIONI & CONTATTI TELEFONICI)
 // ============================================================================
-const TRACKING_COOLDOWN_MS = 10000; // Anti-spam: 10 secondi per la stessa risorsa
+const TRACKING_COOLDOWN_MS = 10000;
 const recentTrackedEvents = new Map();
 
 function canRegisterTrackingEvent(dedupKey) {
@@ -12,15 +12,6 @@ function canRegisterTrackingEvent(dedupKey) {
   return true;
 }
 
-/**
- * Salva un evento in public.system_logs (supporta sia utenti loggati sia visitatori anonimi).
- * @param {Object} params
- * @param {'catalog_shared'|'product_shared'|'phone_contact'} params.eventType
- * @param {string} params.agencyId
- * @param {string|null} [params.catalogId]
- * @param {string|null} [params.productId]
- * @param {string|null} [params.agentId]
- */
 async function trackPlatformEvent({
   eventType,
   agencyId,
@@ -28,18 +19,27 @@ async function trackPlatformEvent({
   productId = null,
   agentId = null
 }) {
-  if (!window.sbClient || !agencyId || !eventType) return;
+  let sb = null;
+  try {
+    sb = typeof window.getSupabaseClient === 'function' ? window.getSupabaseClient() : window.sbClient;
+  } catch (_) {
+    sb = window.sbClient || null;
+  }
+  if (!sb || !agencyId || !eventType) return;
 
   const dedupKey = `${eventType}:${agencyId}:${catalogId || ''}:${productId || ''}`;
   if (!canRegisterTrackingEvent(dedupKey)) return;
 
   let currentUserId = null;
   try {
-    const { data } = await window.sbClient.auth.getUser();
+    const { data } = await sb.auth.getUser();
     currentUserId = data?.user?.id || null;
   } catch (_) {
     currentUserId = null;
   }
+
+  // La policy system_logs_insert_policy sul DB consente INSERT solo agli utenti authenticated
+  if (!currentUserId) return;
 
   const payload = {
     agency_id: agencyId,
@@ -49,14 +49,13 @@ async function trackPlatformEvent({
     message: JSON.stringify({
       catalog_id: catalogId,
       product_id: productId,
-      agent_id: agentId,
-      anonymous: !currentUserId
+      agent_id: agentId
     }),
     resolved: true
   };
 
   try {
-    const { error } = await window.sbClient.from('system_logs').insert(payload);
+    const { error } = await sb.from('system_logs').insert(payload);
     if (error) {
       console.warn('[Tracking] Evento non registrato su system_logs:', error.message);
     }
@@ -65,9 +64,6 @@ async function trackPlatformEvent({
   }
 }
 
-/**
- * Helper rapido per condividere un catalogo e tracciare l'evento (anche da link pubblico/anonimo).
- */
 async function shareAndTrackCatalog({ agencyId, catalogId, agentId = null, title = 'Catalogo', url = window.location.href }) {
   trackPlatformEvent({
     eventType: 'catalog_shared',
@@ -91,9 +87,6 @@ async function shareAndTrackCatalog({ agencyId, catalogId, agentId = null, title
   }
 }
 
-/**
- * Helper rapido per condividere un singolo prodotto e tracciare l'evento.
- */
 async function shareAndTrackProduct({ agencyId, catalogId = null, productId, agentId = null, title = 'Scheda Prodotto', url = window.location.href }) {
   trackPlatformEvent({
     eventType: 'product_shared',
@@ -118,9 +111,6 @@ async function shareAndTrackProduct({ agencyId, catalogId = null, productId, age
   }
 }
 
-/**
- * Helper rapido per tracciare un contatto telefonico lato agenzia prima di aprire tel:.
- */
 function trackAgencyPhoneContact({ agencyId, agentId = null, phoneNumber = '' }) {
   trackPlatformEvent({
     eventType: 'phone_contact',
