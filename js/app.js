@@ -1,5 +1,5 @@
 // ============================================================================
-// LOGICA APPLICATIVA PRINCIPALE – EDUCALOGO B2B 2026 (COLLEGATA A SUPABASE)
+// LOGICA APPLICATIVA PRINCIPALE – EDUCATALOGO B2B 2026 (COLLEGATA A SUPABASE)
 // Dipendenze: js/supabase-client.js, js/tracking.js, js/auth.js, js/backend.js, js/catalog.js
 // ============================================================================
 
@@ -41,11 +41,8 @@ let activeDetailSlideIdx = 0;
 let pendingOrderPhotoDataUrl = '';
 let activeCsvMode = 'products';
 
-// Stato temporaneo editor carosello prodotto
 let editorProductCovers = [];
 let editorCarouselIndex = 0;
-
-// Stato drag touch riordino prodotti
 let touchDragProductId = null;
 
 function showToast(msg) {
@@ -57,6 +54,25 @@ function showToast(msg) {
   window._toastTimer = setTimeout(() => box.classList.add('hidden'), 3200);
 }
 window.showToast = showToast;
+
+async function execGuarded(btn, fn, loadingLabel) {
+  if (typeof window.runGuardedAction === 'function') {
+    return window.runGuardedAction(btn, fn, loadingLabel);
+  }
+  const originalText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    if (loadingLabel) btn.textContent = loadingLabel;
+  }
+  try {
+    return await fn();
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      if (loadingLabel && originalText) btn.textContent = originalText;
+    }
+  }
+}
 
 function getCurrentAgency() {
   if (!appState.agencies.length) {
@@ -92,6 +108,32 @@ function isProductTypeOrderable(ag, typeName) {
   return found ? Boolean(found.orderable) : true;
 }
 
+function parseProductImagesJson(imagesJson, fallbackSector = 'Primaria') {
+  if (Array.isArray(imagesJson)) {
+    return {
+      covers: imagesJson,
+      meta: { isbn: '', brand: '', sectorCategory: fallbackSector, classes: '', authors: '', description: '' }
+    };
+  }
+  if (imagesJson && typeof imagesJson === 'object') {
+    return {
+      covers: Array.isArray(imagesJson.covers) ? imagesJson.covers : [],
+      meta: {
+        isbn: imagesJson.meta?.isbn || '',
+        brand: imagesJson.meta?.brand || '',
+        sectorCategory: imagesJson.meta?.sectorCategory || fallbackSector,
+        classes: imagesJson.meta?.classes || '',
+        authors: imagesJson.meta?.authors || '',
+        description: imagesJson.meta?.description || ''
+      }
+    };
+  }
+  return {
+    covers: [],
+    meta: { isbn: '', brand: '', sectorCategory: fallbackSector, classes: '', authors: '', description: '' }
+  };
+}
+
 /* =====================================================================
    SINCRONIZZAZIONE SUPABASE -> APPSTATE UI
 ===================================================================== */
@@ -106,18 +148,18 @@ function mapWorkspaceToUiAgency(ws, prevActiveCatalogId = null) {
     const prods = (ws.products || [])
       .filter(p => p.catalog_id === c.id)
       .map(p => {
-        const specs = p.specs && typeof p.specs === 'object' ? p.specs : {};
+        const parsed = parseProductImagesJson(p.images_json, c.sector_category || 'Primaria');
         return {
           id: p.id,
-          isbn: specs.isbn || p.price_label || '',
-          brand: specs.brand || '',
+          isbn: parsed.meta.isbn,
+          brand: parsed.meta.brand,
           title: p.title,
-          sectorCategory: specs.sectorCategory || c.sector_category || 'Primaria',
+          sectorCategory: parsed.meta.sectorCategory || c.sector_category || 'Primaria',
           productType: p.product_type || 'Scolastica',
-          classes: specs.classes || '',
-          authors: specs.authors || p.subtitle || '',
-          description: p.description || '',
-          covers: Array.isArray(p.images) ? p.images : [],
+          classes: parsed.meta.classes,
+          authors: parsed.meta.authors,
+          description: parsed.meta.description,
+          covers: parsed.covers,
           sortOrder: p.sort_order ?? 0,
           orderEnabled: Boolean(p.order_enabled)
         };
@@ -128,7 +170,6 @@ function mapWorkspaceToUiAgency(ws, prevActiveCatalogId = null) {
       name: c.title,
       sectorCategory: c.sector_category || 'Primaria',
       isPublished: Boolean(c.is_published),
-      publicSlug: c.public_slug || '',
       products: prods
     };
   });
@@ -177,8 +218,8 @@ function mapWorkspaceToUiAgency(ws, prevActiveCatalogId = null) {
       cover: (prod?.covers && prod.covers[0]) || 'https://placehold.co/120x160/E5E5EA/636366?text=Libro',
       photo: parsedNotes.photo || '',
       qty: Number(o.quantity || 1),
-      teacher: o.customer_name || '',
-      school: parsedNotes.school || o.customer_contact || '',
+      teacher: parsedNotes.teacher || '',
+      school: parsedNotes.school || parsedNotes.contact || '',
       comune: parsedNotes.comune || '',
       agentName: (o.agent_id && agentNameById.get(o.agent_id)) || 'Agenzia',
       status: DB_TO_UI_STATUS[o.status] || 'Nuovo'
@@ -320,7 +361,6 @@ async function restorePortalSession() {
 }
 window.restorePortalSession = restorePortalSession;
 
-
 async function handleLoginSubmit(e) {
   e.preventDefault();
   const btn = document.getElementById('btn-auth-login-submit');
@@ -328,9 +368,7 @@ async function handleLoginSubmit(e) {
   const password = document.getElementById('login-password').value;
   const remember = document.getElementById('login-remember').checked;
 
-  const runAction = typeof window.runGuardedAction === 'function' ? window.runGuardedAction : execGuarded;
-
-  await runAction(btn, async () => {
+  await execGuarded(btn, async () => {
     try {
       const loginFn =
         (window.authModule && typeof window.authModule.loginUser === 'function' && window.authModule.loginUser) ||
@@ -350,8 +388,6 @@ async function handleLoginSubmit(e) {
 }
 window.handleLoginSubmit = handleLoginSubmit;
 
-
-
 function openPasswordRecoveryModal() {
   document.getElementById('rec-email').value = document.getElementById('login-email').value || '';
   document.getElementById('rec-new-password').value = '';
@@ -362,17 +398,22 @@ window.openPasswordRecoveryModal = openPasswordRecoveryModal;
 async function handlePasswordRecoverySubmit(e) {
   e.preventDefault();
   const targetEmail = document.getElementById('rec-email').value.trim();
-  if (!targetEmail || !window.sbClient) return;
+  if (!targetEmail) return;
 
-  const { error } = await window.sbClient.auth.resetPasswordForEmail(targetEmail, {
-    redirectTo: window.location.origin + window.location.pathname
-  });
-  if (error) {
-    showToast(mapSupabaseErrorToItalian(error));
-    return;
+  try {
+    if (window.authModule && typeof window.authModule.sendPasswordResetEmail === 'function') {
+      await window.authModule.sendPasswordResetEmail(targetEmail);
+    } else if (window.sbClient) {
+      const { error } = await window.sbClient.auth.resetPasswordForEmail(targetEmail, {
+        redirectTo: window.location.origin + window.location.pathname
+      });
+      if (error) throw new Error(mapSupabaseErrorToItalian(error));
+    }
+    closeModal('modal-password-recovery');
+    showToast('Email di reimpostazione password inviata a ' + targetEmail);
+  } catch (err) {
+    showToast(err.message || 'Errore invio email di ripristino');
   }
-  closeModal('modal-password-recovery');
-  showToast('Email di reimpostazione password inviata a ' + targetEmail);
 }
 window.handlePasswordRecoverySubmit = handlePasswordRecoverySubmit;
 
@@ -425,14 +466,11 @@ async function handleRegisterAgency(e) {
     return;
   }
 
-  await runGuardedAction(btn, async () => {
+  await execGuarded(btn, async () => {
     try {
       const registerFn =
-        window.authModule && typeof window.authModule.registerNewAgency === 'function'
-          ? window.authModule.registerNewAgency
-          : typeof registerNewAgencyAccount === 'function'
-          ? registerNewAgencyAccount
-          : null;
+        (window.authModule && typeof window.authModule.registerNewAgency === 'function' && window.authModule.registerNewAgency) ||
+        (typeof window.registerNewAgency === 'function' && window.registerNewAgency);
 
       if (!registerFn) {
         throw new Error('Modulo di registrazione non disponibile.');
@@ -487,6 +525,7 @@ async function logoutToAuth() {
   } catch (err) {
     console.warn('Errore durante il logout:', err);
   }
+  window.currentAuthContext = null;
   appState.session = null;
   appState.agencies = [];
   isAdminCatalogPreview = false;
@@ -597,12 +636,10 @@ async function saveAgencyCatalogModal(e) {
       await syncWorkspaceIntoAppState();
       showToast('Catalogo rinominato in "' + title + '"');
     } else {
-      const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + Date.now().toString(36);
       const created = await saveCatalogRecord({
         title,
         sector_category: ag.sectorCategories[0] || 'Primaria',
-        is_published: true,
-        public_slug: slug
+        is_published: true
       });
       await syncWorkspaceIntoAppState();
       getCurrentAgency().activeCatalogId = created.id;
@@ -730,10 +767,11 @@ function renderBackendCatalogList() {
 window.renderBackendCatalogList = renderBackendCatalogList;
 
 async function persistProductsSortOrder(cat) {
-  if (!window.sbClient || !cat) return;
+  const sb = typeof window.getSupabaseClient === 'function' ? window.getSupabaseClient() : window.sbClient;
+  if (!sb || !cat) return;
   await Promise.all(
     cat.products.map((p, i) =>
-      window.sbClient.from('products').update({ sort_order: i }).eq('id', p.id)
+      sb.from('products').update({ sort_order: i }).eq('id', p.id)
     )
   );
 }
@@ -894,8 +932,9 @@ async function toggleProductTypeOrderable(idx) {
   if (!item) return;
   item.orderable = !item.orderable;
 
-  if (window.sbClient && ag.id) {
-    await window.sbClient
+  const sb = typeof window.getSupabaseClient === 'function' ? window.getSupabaseClient() : window.sbClient;
+  if (sb && ag.id) {
+    await sb
       .from('products')
       .update({ order_enabled: item.orderable })
       .eq('agency_id', ag.id)
@@ -936,8 +975,7 @@ async function openBackendProductModal(prodId) {
     const created = await saveCatalogRecord({
       title: 'Catalogo Generale 2026',
       sector_category: ag.sectorCategories[0] || 'Primaria',
-      is_published: true,
-      public_slug: 'catalogo-' + Date.now().toString(36)
+      is_published: true
     });
     await syncWorkspaceIntoAppState();
     cat = getActiveCatalog(getCurrentAgency(), created.id);
@@ -1129,12 +1167,14 @@ async function saveBackendProduct(e) {
     await saveProductRecord({
       catalog_id: cat.id,
       title,
-      subtitle: authors,
-      description,
       product_type: productType,
-      price_label: isbn,
       images: covers,
-      specs: { isbn, brand, sectorCategory, classes, authors },
+      isbn,
+      brand,
+      sectorCategory,
+      classes,
+      authors,
+      description,
       order_enabled: isProductTypeOrderable(ag, productType)
     }, id);
 
@@ -1310,8 +1350,7 @@ async function importCurrentCsvModal() {
       const created = await saveCatalogRecord({
         title: 'Catalogo Importato CSV',
         sector_category: ag.sectorCategories[0] || 'Primaria',
-        is_published: true,
-        public_slug: 'csv-' + Date.now().toString(36)
+        is_published: true
       });
       await syncWorkspaceIntoAppState();
       cat = getActiveCatalog(getCurrentAgency(), created.id);
@@ -1328,12 +1367,14 @@ async function importCurrentCsvModal() {
       await saveProductRecord({
         catalog_id: cat.id,
         title,
-        subtitle: authors || '',
-        description: existing ? existing.description : '',
         product_type: productType,
-        price_label: isbn || '',
         images: existing ? existing.covers : [`https://placehold.co/320x440/007AFF/FFFFFF?text=${encodeURIComponent(title.slice(0, 16))}`],
-        specs: { isbn: isbn || '', brand: brand || 'Editore', sectorCategory, classes: classes || '', authors: authors || '' },
+        isbn: isbn || '',
+        brand: brand || 'Editore',
+        sectorCategory,
+        classes: classes || '',
+        authors: authors || '',
+        description: existing ? existing.description : '',
         order_enabled: isProductTypeOrderable(ag, productType)
       }, existing ? existing.id : null);
       imported++;
@@ -1473,9 +1514,10 @@ function renderBackendAnalytics() {
 window.renderBackendAnalytics = renderBackendAnalytics;
 
 async function updateOrderQuantity(orderId, rawQty) {
-  if (!window.sbClient) return;
+  const sb = typeof window.getSupabaseClient === 'function' ? window.getSupabaseClient() : window.sbClient;
+  if (!sb) return;
   const qty = Math.max(1, parseInt(rawQty, 10) || 1);
-  const { error } = await window.sbClient.from('orders').update({ quantity: qty }).eq('id', orderId);
+  const { error } = await sb.from('orders').update({ quantity: qty }).eq('id', orderId);
   if (error) {
     showToast(mapSupabaseErrorToItalian(error));
     return;
@@ -1769,7 +1811,7 @@ function shareFilteredCatalogView() {
   const cat = getActiveCatalog(ag);
   const agent = getActiveCatalogAgent();
   const shareUrl = cat
-    ? `${window.location.origin}${window.location.pathname}?catalog=${encodeURIComponent(cat.publicSlug || cat.id)}`
+    ? `${window.location.origin}${window.location.pathname}?catalog=${encodeURIComponent(cat.id)}`
     : window.location.href;
 
   shareAndTrackCatalog({
