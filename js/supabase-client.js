@@ -16,6 +16,7 @@
       clientInstance = window.sbClient;
       return clientInstance;
     }
+    };
 
     const sdk = window.supabase;
     if (!sdk || typeof sdk.createClient !== 'function') {
