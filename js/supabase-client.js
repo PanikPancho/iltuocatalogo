@@ -1,21 +1,36 @@
 // ============================================================================
-// CONFIGURAZIONE CLIENT SUPABASE (SOLO CHIAVE PUBBLICA ANON)
+// CONFIGURAZIONE CLIENT SUPABASE (SOLO CHIAVE PUBBLICA)
 // ============================================================================
-const SUPABASE_URL = 'https://ihqoubopflylalkdrllv.supabase.co';
-const SUPABASE_ANON_KEY = 'sb_publishable_Jl4QEtIGe3WeSrZNzAaG4w_o_Zp1JdB';
+(function () {
+  const SUPABASE_URL = 'https://ihqoubopflylalkdrllv.supabase.co';
+  const SUPABASE_ANON_KEY = 'sb_publishable_Jl4QEtIGe3WeSrZNzAaG4w_o_Zp1JdB';
 
-window.sbClient = window.supabase
-  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
-  : null;
-window.getSupabaseClient = function getSupabaseClient() {
-  if (window.sbClient) return window.sbClient;
-  if (window.supabase && typeof window.supabase.createClient === 'function' && window.SUPABASE_URL && window.SUPABASE_ANON_KEY) {
-    window.sbClient = window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_ANON_KEY);
-    return window.sbClient;
-  }
-  return null;
-};
-window.sbClient = clientInstance;
+  window.SUPABASE_URL = SUPABASE_URL;
+  window.SUPABASE_ANON_KEY = SUPABASE_ANON_KEY;
+
+  let clientInstance = null;
+
+  function createClientIfAvailable() {
+    if (clientInstance) return clientInstance;
+    if (window.sbClient) {
+      clientInstance = window.sbClient;
+      return clientInstance;
+    }
+
+    const sdk = window.supabase;
+    if (!sdk || typeof sdk.createClient !== 'function') {
+      return null;
+    }
+
+    clientInstance = sdk.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true
+      }
+    });
+
+    window.sbClient = clientInstance;
     return clientInstance;
   }
 
