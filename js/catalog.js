@@ -1,6 +1,5 @@
 // ============================================================================
-// BLOCCO 4 – CATALOGO PUBBLICO / AGENTE & INVIO ORDINI (public.orders)
-// Allineato allo schema reale di public.catalogs, public.products e public.orders
+// BLOCCO 4 – CATALOGO PUBBLICO / AGENTE & INVIO ORDINI
 // ============================================================================
 
 window.publicCatalogState = {
@@ -18,18 +17,42 @@ function getCatalogSb() {
 }
 
 function getCatalogRouteParamsFromUrl() {
-  const params = new URLSearchParams(window.location.search);
+  const params = new URLSearchParams(window.location.search || '');
   return {
-    catalogParam: params.get('catalog') || params.get('c') || null,
-    agencyParam: params.get('agency') || params.get('a') || null,
-    agentParam: params.get('agent') || null
+    productParam: (params.get('p') || params.get('product') || '').trim() || null,
+    agencyParam: (params.get('c') || params.get('agency') || params.get('a') || '').trim() || null,
+    catalogParam: (params.get('catalog') || '').trim() || null,
+    agentParam: (params.get('agent') || '').trim() || null
   };
 }
 
-async function loadPublicOrAgentCatalogView(catalogId) {
+async function loadPublicOrAgentCatalogView(agencyOrCatalogId) {
   const sb = getCatalogSb();
-  const target = String(catalogId || '').trim();
-  if (!target) throw new Error('Identificativo catalogo mancante.');
+  const target = String(agencyOrCatalogId || '').trim();
+  if (!target) throw new Error('Identificativo catalogo o agenzia mancante.');
+
+  const { data: rpcData, error: rpcError } = await sb.rpc('get_public_catalog', {
+    p_agency_id: target
+  });
+
+  if (!rpcError && rpcData && rpcData.agency) {
+    const agencyObj = rpcData.agency;
+    const productsList = Array.isArray(rpcData.products) ? rpcData.products : [];
+    const catalogObj = {
+      id: `public-${agencyObj.id || target}`,
+      agency_id: agencyObj.id || target,
+      title: `Catalogo ${agencyObj.agency_name || agencyObj.name || ''}`.trim(),
+      sector_category: '',
+      is_published: true
+    };
+
+    window.publicCatalogState = {
+      agency: agencyObj,
+      catalog: catalogObj,
+      products: productsList
+    };
+    return window.publicCatalogState;
+  }
 
   const { data: catalog, error: catError } = await sb
     .from('catalogs')
@@ -50,7 +73,7 @@ async function loadPublicOrAgentCatalogView(catalogId) {
       .single(),
     sb
       .from('products')
-      .select('id, agency_id, catalog_id, title, product_type, order_enabled, images_json, sort_order, created_at')
+      .select('id, agency_id, catalog_id, title, product_type, order_enabled, is_public, allow_public_copies, images_json, sort_order, created_at')
       .eq('catalog_id', catalog.id)
       .order('sort_order', { ascending: true })
   ]);
@@ -144,3 +167,6 @@ async function submitProductCopyOrder({
 
   return data;
 }
+```[cite: 3, 4]
+
+Con `index.html`, `js/app.js`, `js/backend.js` e `js/catalog.js` allineati, sei pronto a testare un link pubblico con `?p=<id_prodotto>` o `?c=<id_agenzia>`: se vuoi, dimmi pure come va il test o se passiamo alla visualizzazione delle richieste ricevute nel portale.
