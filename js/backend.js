@@ -152,7 +152,7 @@ async function deleteCatalogRecord(catalogId) {
 }
 
 // ============================================================================
-// 3. CRUD PRODOTTI (public.products: id, agency_id, catalog_id, title, product_type, order_enabled, images_json, sort_order)
+// 3. CRUD PRODOTTI (public.products)
 // ============================================================================
 async function saveProductRecord(productPayload, productId = null) {
   const sb = getBackendSb();
@@ -179,6 +179,8 @@ async function saveProductRecord(productPayload, productId = null) {
     title: String(productPayload.title || '').trim(),
     product_type: String(productPayload.product_type || 'Scolastica').trim(),
     order_enabled: Boolean(productPayload.order_enabled ?? false),
+    is_public: productPayload.is_public !== false,
+    allow_public_copies: Boolean(productPayload.allow_public_copies ?? false),
     images_json: { covers, meta },
     sort_order: Number(productPayload.sort_order ?? 0)
   };
