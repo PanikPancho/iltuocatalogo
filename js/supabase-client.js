@@ -9,6 +9,7 @@
   window.SUPABASE_ANON_KEY = SUPABASE_ANON_KEY;
 
   let clientInstance = null;
+  let syncInFlight = null;
 
   function createClientIfAvailable() {
     if (clientInstance) return clientInstance;
@@ -40,6 +41,72 @@
       throw new Error('SDK Supabase non caricato o configurazione mancante in js/supabase-client.js.');
     }
     return sb;
+  }
+
+  async function syncAgencyUserProfile(desiredRole = 'agency_admin', agencyId = null) {
+    const sb = getSupabaseClient();
+    const { data: { user }, error: authErr } = await sb.auth.getUser();
+    if (authErr || !user) return null;
+
+    // Evita chiamate concorrenti sovrapposte sullo stesso utente
+    if (syncInFlight) {
+      return await syncInFlight;
+    }
+
+    syncInFlight = (async () => {
+      try {
+        const { data: profile, error: readErr } = await sb
+          .from('profiles')
+          .select('id, role, agency_id, is_active, email, full_name')
+          .eq('id', user.id)
+          .maybeSingle();
+
+        if (readErr) throw readErr;
+
+        if (profile) {
+          const updates = {};
+          if (profile.is_active !== true) updates.is_active = true;
+          if (agencyId && !profile.agency_id) updates.agency_id = agencyId;
+          if (!profile.role && desiredRole) updates.role = desiredRole;
+
+          if (Object.keys(updates).length > 0) {
+            const { data: updated, error: updErr } = await sb
+              .from('profiles')
+              .update(updates)
+              .eq('id', user.id)
+              .select()
+              .single();
+            if (updErr) throw updErr;
+            return updated;
+          }
+          return profile;
+        }
+
+        const newProfile = {
+          id: user.id,
+          email: (user.email || '').toLowerCase(),
+          full_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'Agenzia',
+          role: user.user_metadata?.role || desiredRole,
+          is_active: true
+        };
+        if (agencyId) {
+          newProfile.agency_id = agencyId;
+        }
+
+        const { data: inserted, error: insErr } = await sb
+          .from('profiles')
+          .insert(newProfile)
+          .select()
+          .single();
+
+        if (insErr) throw insErr;
+        return inserted;
+      } finally {
+        syncInFlight = null;
+      }
+    })();
+
+    return await syncInFlight;
   }
 
   function mapSupabaseErrorToItalian(err) {
@@ -91,9 +158,19 @@
     }
   }
 
-  createClientIfAvailable();
+  const sb = createClientIfAvailable();
+  if (sb && sb.auth && typeof sb.auth.onAuthStateChange === 'function') {
+    sb.auth.onAuthStateChange((event, session) => {
+      if ((event === 'SIGNED_IN' || event === 'INITIAL_SESSION') && session?.user) {
+        syncAgencyUserProfile().catch((err) => {
+          console.warn('[SupabaseClient] Sincronizzazione profilo non completata:', err?.message || err);
+        });
+      }
+    });
+  }
 
   window.getSupabaseClient = getSupabaseClient;
+  window.syncAgencyUserProfile = syncAgencyUserProfile;
   window.mapSupabaseErrorToItalian = mapSupabaseErrorToItalian;
   window.translateSupabaseError = mapSupabaseErrorToItalian;
   window.runGuardedAction = runGuardedAction;
