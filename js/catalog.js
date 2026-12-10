@@ -183,7 +183,3 @@ async function submitProductCopyOrder({
 
   return data;
 }
-```[cite: 4]
-
-### Controllo rapido sul 400 di `get_public_product`
-Una volta sostituito `js/catalog.js`, ricarica la pagina in incognito (con `Ctrl+F5` / svuotando la cache) e verifica che il parametro nell'URL sia un UUID valido (ad esempio `?p=11111111-2222-3333-4444-555555555555`). Se dovesse ancora dare 400, dimmi pure cosa c'è dopo `?p=` nell'URL!
