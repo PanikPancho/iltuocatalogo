@@ -35,7 +35,15 @@ async function loadPublicOrAgentCatalogView(agencyOrCatalogId) {
     p_agency_id: target
   });
 
-  if (!rpcError && rpcData && rpcData.agency) {
+  if (rpcError) {
+    throw new Error(
+      typeof window.mapSupabaseErrorToItalian === 'function'
+        ? window.mapSupabaseErrorToItalian(rpcError)
+        : rpcError.message
+    );
+  }
+
+  if (rpcData && rpcData.agency) {
     const agencyObj = rpcData.agency;
     const productsList = Array.isArray(rpcData.products) ? rpcData.products : [];
     const catalogObj = {
@@ -85,7 +93,11 @@ async function loadPublicOrAgentCatalogView(agencyOrCatalogId) {
     throw new Error('Questo catalogo non è al momento disponibile.');
   }
   if (resProducts.error) {
-    throw new Error(mapSupabaseErrorToItalian(resProducts.error));
+    throw new Error(
+      typeof window.mapSupabaseErrorToItalian === 'function'
+        ? window.mapSupabaseErrorToItalian(resProducts.error)
+        : resProducts.error.message
+    );
   }
 
   window.publicCatalogState = {
@@ -162,11 +174,16 @@ async function submitProductCopyOrder({
     .single();
 
   if (error) {
-    throw new Error(mapSupabaseErrorToItalian(error));
+    throw new Error(
+      typeof window.mapSupabaseErrorToItalian === 'function'
+        ? window.mapSupabaseErrorToItalian(error)
+        : error.message
+    );
   }
 
   return data;
 }
-```[cite: 3, 4]
+```[cite: 4]
 
-Con `index.html`, `js/app.js`, `js/backend.js` e `js/catalog.js` allineati, sei pronto a testare un link pubblico con `?p=<id_prodotto>` o `?c=<id_agenzia>`: se vuoi, dimmi pure come va il test o se passiamo alla visualizzazione delle richieste ricevute nel portale.
+### Controllo rapido sul 400 di `get_public_product`
+Una volta sostituito `js/catalog.js`, ricarica la pagina in incognito (con `Ctrl+F5` / svuotando la cache) e verifica che il parametro nell'URL sia un UUID valido (ad esempio `?p=11111111-2222-3333-4444-555555555555`). Se dovesse ancora dare 400, dimmi pure cosa c'è dopo `?p=` nell'URL!
