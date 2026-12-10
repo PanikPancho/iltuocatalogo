@@ -24,6 +24,7 @@ const UI_TO_DB_STATUS = {
   'Completato': 'completed',
   'Annullato': 'cancelled'
 };
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 let appState = {
   agencies: [],
@@ -46,6 +47,10 @@ let activeCsvMode = 'products';
 let editorProductCovers = [];
 let editorCarouselIndex = 0;
 let touchDragProductId = null;
+
+function isValidUuid(value) {
+  return typeof value === 'string' && UUID_REGEX.test(value.trim());
+}
 
 function showToast(msg) {
   const box = document.getElementById('toast-box');
@@ -348,12 +353,39 @@ function applyPublicShareChrome() {
   document.getElementById('cat-catalog-switcher')?.classList.add('hidden');
 }
 
+function mapRpcPublicProduct(pRow, aRow) {
+  const parsed = parseProductImagesJson(pRow.images_json, '');
+  const covers = parsed.covers.length
+    ? parsed.covers
+    : (pRow.image_url ? [pRow.image_url] : []);
+
+  return {
+    id: pRow.id,
+    isbn: pRow.code || pRow.sku || parsed.meta.isbn || '',
+    brand: parsed.meta.brand || aRow.agency_name || 'Agenzia',
+    title: pRow.name || pRow.title || 'Prodotto',
+    sectorCategory: parsed.meta.sectorCategory || '',
+    productType: '',
+    classes: parsed.meta.classes || '',
+    authors: parsed.meta.authors || '',
+    description: pRow.description || parsed.meta.description || '',
+    covers,
+    price: pRow.price ?? null,
+    isPublic: true,
+    allowPublicCopies: Boolean(pRow.allow_public_copies),
+    orderEnabled: Boolean(pRow.allow_public_copies)
+  };
+}
+
 async function loadAndRenderPublicProduct(productId) {
+  if (!isValidUuid(productId)) {
+    throw new Error('Link prodotto non valido (identificativo non riconosciuto).');
+  }
   const sb = getSb();
   if (!sb) throw new Error('Client Supabase non disponibile.');
 
   const { data, error } = await sb.rpc('get_public_product', {
-    p_product_id: productId
+    p_product_id: productId.trim()
   });
   if (error) {
     throw new Error(typeof mapSupabaseErrorToItalian === 'function' ? mapSupabaseErrorToItalian(error) : error.message);
@@ -364,23 +396,7 @@ async function loadAndRenderPublicProduct(productId) {
 
   const pRow = data.product;
   const aRow = data.agency || {};
-
-  const mappedProd = {
-    id: pRow.id,
-    isbn: pRow.code || pRow.sku || '',
-    brand: aRow.agency_name || 'Agenzia',
-    title: pRow.name || 'Prodotto',
-    sectorCategory: '',
-    productType: '',
-    classes: '',
-    authors: '',
-    description: pRow.description || '',
-    covers: pRow.image_url ? [pRow.image_url] : [],
-    price: pRow.price ?? null,
-    isPublic: true,
-    allowPublicCopies: Boolean(pRow.allow_public_copies),
-    orderEnabled: Boolean(pRow.allow_public_copies)
-  };
+  const mappedProd = mapRpcPublicProduct(pRow, aRow);
 
   const mappedAgency = {
     id: pRow.agency_id || aRow.id || null,
@@ -420,11 +436,14 @@ async function loadAndRenderPublicProduct(productId) {
 }
 
 async function loadAndRenderPublicCatalog(agencyId) {
+  if (!isValidUuid(agencyId)) {
+    throw new Error('Link catalogo non valido (identificativo non riconosciuto).');
+  }
   const sb = getSb();
   if (!sb) throw new Error('Client Supabase non disponibile.');
 
   const { data, error } = await sb.rpc('get_public_catalog', {
-    p_agency_id: agencyId
+    p_agency_id: agencyId.trim()
   });
   if (error) {
     throw new Error(typeof mapSupabaseErrorToItalian === 'function' ? mapSupabaseErrorToItalian(error) : error.message);
@@ -435,26 +454,10 @@ async function loadAndRenderPublicCatalog(agencyId) {
 
   const aRow = data.agency || {};
   const rawProducts = Array.isArray(data.products) ? data.products : [];
-
-  const mappedProducts = rawProducts.map(pRow => ({
-    id: pRow.id,
-    isbn: pRow.code || pRow.sku || '',
-    brand: aRow.agency_name || 'Agenzia',
-    title: pRow.name || 'Prodotto',
-    sectorCategory: '',
-    productType: '',
-    classes: '',
-    authors: '',
-    description: pRow.description || '',
-    covers: pRow.image_url ? [pRow.image_url] : [],
-    price: pRow.price ?? null,
-    isPublic: true,
-    allowPublicCopies: Boolean(pRow.allow_public_copies),
-    orderEnabled: Boolean(pRow.allow_public_copies)
-  }));
+  const mappedProducts = rawProducts.map(pRow => mapRpcPublicProduct(pRow, aRow));
 
   const mappedAgency = {
-    id: aRow.id || agencyId,
+    id: aRow.id || agencyId.trim(),
     name: aRow.agency_name || 'Agenzia',
     piva: '',
     adminName: aRow.agency_name || 'Agenzia',
@@ -1425,7 +1428,9 @@ async function saveBackendProduct(e) {
       classes,
       authors,
       description,
-      order_enabled: isProductTypeOrderable(ag, productType)
+      order_enabled: isProductTypeOrderable(ag, productType),
+      is_public: isPublic,
+      allow_public_copies: allowPublicCopies
     }, id);
 
     const sb = getSb();
@@ -2257,6 +2262,8 @@ function openOrderRequestModal() {
   document.getElementById('order-modal-isbn').textContent = 'ISBN: ' + (prod.isbn || '—');
   document.getElementById('order-qty').value = 1;
   document.getElementById('order-school').value = '';
+  const notesEl = document.getElementById('order-notes');
+  if (notesEl) notesEl.value = '';
   document.getElementById('modal-order-request').classList.remove('hidden');
   if (window.lucide?.createIcons) window.lucide.createIcons();
 }
@@ -2286,16 +2293,21 @@ async function submitOrderRequest(e) {
   const teacher = document.getElementById('order-teacher').value.trim();
   const school = document.getElementById('order-school').value.trim();
   const comune = document.getElementById('order-comune').value.trim();
+  const extraNotes = (document.getElementById('order-notes')?.value || '').trim();
   const contactText = `${school}${comune ? ` (${comune})` : ''}`;
 
   try {
     if (isPublicShareMode || !appState.session) {
+      const noteParts = [`Scuola: ${school}`];
+      if (comune) noteParts.push(`Comune: ${comune}`);
+      if (extraNotes) noteParts.push(`Note: ${extraNotes}`);
+
       await submitPublicCopyRequestRpc({
         productId: prod.id,
         quantity: qty,
         customerName: teacher,
         customerContact: contactText,
-        notes: comune ? `Scuola: ${school} • Comune: ${comune}` : `Scuola: ${school}`
+        notes: noteParts.join(' • ')
       });
       closeModal('modal-order-request');
       showToast('Copie comunicate correttamente all’agenzia!');
@@ -2308,7 +2320,7 @@ async function submitOrderRequest(e) {
       quantity: qty,
       customerName: teacher,
       customerContact: contactText,
-      notes: JSON.stringify({ school, comune, photo: pendingOrderPhotoDataUrl || '' })
+      notes: JSON.stringify({ school, comune, extraNotes, photo: pendingOrderPhotoDataUrl || '' })
     });
 
     if (appState.session) {
