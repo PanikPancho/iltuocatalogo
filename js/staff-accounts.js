@@ -33,10 +33,43 @@
     );
   }
 
+  async function extractEdgeFunctionErrorMessage(error) {
+    let detail = error?.message || "Errore durante la chiamata alla Edge Function create-staff-user.";
+    try {
+      if (error?.context && typeof error.context.json === "function") {
+        const errBody = await error.context.json();
+        if (errBody && errBody.error) {
+          detail = errBody.error;
+        }
+      } else if (error?.context && typeof error.context.text === "function") {
+        const rawText = await error.context.text();
+        if (rawText) {
+          try {
+            const parsed = JSON.parse(rawText);
+            if (parsed && parsed.error) detail = parsed.error;
+            else detail = rawText;
+          } catch (_) {
+            detail = rawText;
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (error?.context?.status) {
+      return `${detail} (HTTP ${error.context.status})`;
+    }
+    return detail;
+  }
+
   async function invokeCreateStaffUser({ full_name, email, password, role, agency_id }) {
     const sb = resolveClient();
     if (!sb || !sb.functions) {
       throw new Error("Client Supabase o Functions non disponibile.");
+    }
+
+    const { data: sessionData, error: sessionErr } = await sb.auth.getSession();
+    if (sessionErr || !sessionData?.session?.access_token) {
+      throw new Error("Sessione utente non attiva o scaduta. Effettua nuovamente il login.");
     }
 
     const cleanName = String(full_name || "").trim();
@@ -48,8 +81,8 @@
     if (!cleanName || !cleanEmail || !cleanPassword || !cleanRole) {
       throw new Error("Compila tutti i campi obbligatori.");
     }
-    if (cleanPassword.length < 8) {
-      throw new Error("La password deve contenere almeno 8 caratteri.");
+    if (cleanPassword.length < 6) {
+      throw new Error("La password deve contenere almeno 6 caratteri.");
     }
     if (!targetAgencyId) {
       throw new Error("Nessuna agenzia attiva trovata per associare il sotto-utente.");
@@ -66,7 +99,8 @@
     });
 
     if (error) {
-      throw new Error(error.message || "Errore durante la chiamata alla Edge Function create-staff-user.");
+      const detailedMsg = await extractEdgeFunctionErrorMessage(error);
+      throw new Error(detailedMsg);
     }
     if (data && data.error) {
       throw new Error(data.error);
