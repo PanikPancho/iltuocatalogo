@@ -1,6 +1,4 @@
-Ecco il file **`js/app.js`** completo e riscritto con tutte le modifiche integrate (validazione UUID prima delle chiamate RPC `get_public_product` e `get_public_catalog`, mapping completo di `images_json` per carosello e metadati in vista pubblica, e inclusione di `#order-notes` nell'invio della richiesta copie):
 
-```javascript
 // ============================================================================
 // LOGICA APPLICATIVA PRINCIPALE – EDUCATALOGO B2B 2026 (COLLEGATA A SUPABASE)
 // Dipendenze: js/supabase-client.js, js/tracking.js, js/auth.js, js/backend.js, js/catalog.js
