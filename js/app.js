@@ -1,4 +1,3 @@
-
 // ============================================================================
 // LOGICA APPLICATIVA PRINCIPALE – EDUCATALOGO B2B 2026 (COLLEGATA A SUPABASE)
 // Dipendenze: js/supabase-client.js, js/tracking.js, js/auth.js, js/backend.js, js/catalog.js
@@ -25,7 +24,7 @@ const UI_TO_DB_STATUS = {
   'Completato': 'completed',
   'Annullato': 'cancelled'
 };
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 let appState = {
   agencies: [],
@@ -347,11 +346,13 @@ window.shareCatalogLink = shareCatalogLink;
 
 function applyPublicShareChrome() {
   isPublicShareMode = true;
+  isAdminCatalogPreview = false;
   document.getElementById('view-auth')?.classList.add('hidden');
   document.getElementById('view-backend')?.classList.add('hidden');
   document.getElementById('cat-admin-preview-bar')?.classList.add('hidden');
   document.getElementById('cat-logout-btn')?.classList.add('hidden');
   document.getElementById('cat-catalog-switcher')?.classList.add('hidden');
+  document.getElementById('be-preview-catalog-btn')?.classList.add('hidden');
 }
 
 function mapRpcPublicProduct(pRow, aRow) {
@@ -776,12 +777,23 @@ async function logoutToAuth() {
 window.logoutToAuth = logoutToAuth;
 
 /* =====================================================================
-2. PANNELLO BACK-END AGENZIA / MAGAZZINO
+2. PANNELLO BACK-END AGENZIA / MAGAZZINO (BLOCCATO SENZA SESSIONE)
 ===================================================================== */
 function openBackendScreen() {
+  if (isPublicShareMode || !appState.session) {
+    document.getElementById('view-backend')?.classList.add('hidden');
+    if (isPublicShareMode && appState.agencies.length) {
+      openCatalogScreen();
+    } else {
+      document.getElementById('view-catalog')?.classList.add('hidden');
+      document.getElementById('view-auth')?.classList.remove('hidden');
+    }
+    return;
+  }
+
   const ag = getCurrentAgency();
-  const isWarehouse = appState.session && appState.session.role === 'warehouse';
-  if (appState.session && appState.session.role === 'agent') {
+  const isWarehouse = appState.session.role === 'warehouse';
+  if (appState.session.role === 'agent') {
     openCatalogScreen();
     return;
   }
@@ -809,7 +821,8 @@ function openBackendScreen() {
 window.openBackendScreen = openBackendScreen;
 
 function switchBackendTab(tab) {
-  const isWarehouse = appState.session && appState.session.role === 'warehouse';
+  if (isPublicShareMode || !appState.session) return;
+  const isWarehouse = appState.session.role === 'warehouse';
   const targetTab = isWarehouse ? 'analytics' : tab;
   backendActiveTab = targetTab;
   ['catalog', 'agents', 'analytics', 'settings'].forEach(t => {
@@ -1212,6 +1225,7 @@ window.deleteProductType = deleteProductType;
    MODALE PRODOTTO BACK-END (SALVATAGGIO SU SUPABASE public.products)
 ===================================================================== */
 async function openBackendProductModal(prodId) {
+  if (isPublicShareMode || !appState.session) return;
   const ag = getCurrentAgency();
   let cat = getActiveCatalog(ag);
   if (!cat) {
@@ -1394,6 +1408,7 @@ function renderEditorCarousel() {
 
 async function saveBackendProduct(e) {
   e.preventDefault();
+  if (isPublicShareMode || !appState.session) return;
   const ag = getCurrentAgency();
   const cat = getActiveCatalog(ag);
   if (!cat) return;
@@ -1457,6 +1472,7 @@ async function saveBackendProduct(e) {
 window.saveBackendProduct = saveBackendProduct;
 
 async function deleteBackendProduct(prodId) {
+  if (isPublicShareMode || !appState.session) return;
   try {
     await deleteProductRecord(prodId);
     await syncWorkspaceIntoAppState();
@@ -1704,7 +1720,7 @@ function getFilteredAgencyOrders(ag) {
 }
 
 function renderBackendAnalytics() {
-  if (appState.session && appState.session.role === 'agent') return;
+  if (isPublicShareMode || !appState.session || appState.session.role === 'agent') return;
   const ag = getCurrentAgency();
   const filterSel = document.getElementById('be-orders-agent-filter');
   const selectedAgent = filterSel.value || 'ALL';
@@ -1922,12 +1938,27 @@ window.deleteWarehouseAccount = deleteWarehouseAccount;
 3. VISTA CATALOGO FRONT-OFFICE & PUBBLICA + TRACCIAMENTO CONDIVISIONI
 ===================================================================== */
 function openCatalogFromBackend() {
+  if (isPublicShareMode || !appState.session) {
+    isAdminCatalogPreview = false;
+    openCatalogScreen();
+    return;
+  }
   isAdminCatalogPreview = true;
   openCatalogScreen();
 }
 window.openCatalogFromBackend = openCatalogFromBackend;
 
 function returnToBackendFromPreview() {
+  if (isPublicShareMode || !appState.session) {
+    isAdminCatalogPreview = false;
+    document.getElementById('view-backend')?.classList.add('hidden');
+    if (isPublicShareMode && appState.agencies.length) {
+      openCatalogScreen();
+    } else {
+      logoutToAuth();
+    }
+    return;
+  }
   isAdminCatalogPreview = false;
   openBackendScreen();
 }
@@ -1940,7 +1971,10 @@ function openCatalogScreen() {
   document.getElementById('view-catalog').classList.remove('hidden');
 
   const previewBar = document.getElementById('cat-admin-preview-bar');
-  previewBar.classList.toggle('hidden', !isAdminCatalogPreview && !isPublicShareMode);
+  if (previewBar) {
+    const showAdminBar = Boolean(isAdminCatalogPreview && !isPublicShareMode && appState.session);
+    previewBar.classList.toggle('hidden', !showAdminBar);
+  }
   document.getElementById('cat-preview-agency-name').textContent = ag.name;
 
   const switcher = document.getElementById('cat-catalog-switcher');
@@ -2154,12 +2188,11 @@ function openDirectOrderForProduct(prodId) {
 window.openDirectOrderForProduct = openDirectOrderForProduct;
 
 function closeProductDetail() {
-  document.getElementById('product-detail-overlay').classList.add('hidden');
-  if (isPublicShareMode && publicShareType === 'product') {
-    const ag = getCurrentAgency();
-    if (ag && ag.id) {
-      loadAndRenderPublicCatalog(ag.id).catch(() => {});
-    }
+  document.getElementById('product-detail-overlay')?.classList.add('hidden');
+  if (isPublicShareMode || !appState.session) {
+    document.getElementById('view-backend')?.classList.add('hidden');
+    document.getElementById('view-auth')?.classList.add('hidden');
+    document.getElementById('view-catalog')?.classList.remove('hidden');
   }
 }
 window.closeProductDetail = closeProductDetail;
