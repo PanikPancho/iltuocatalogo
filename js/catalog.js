@@ -220,6 +220,29 @@ function getActiveCatalogAgent() {
   return null;
 }
 
+function getEffectivePerimeterAgent() {
+  const ag = getCurrentAgency();
+  if (appState.session && appState.session.role === 'agent') {
+    return ag.agents.find(a => a.id === appState.session.agentId) || null;
+  }
+  if (isPublicShareMode && window.publicCatalogState?.agent) {
+    const pubAg = window.publicCatalogState.agent;
+    const perim = pubAg.perimeter || {};
+    const rawSectors = Array.isArray(pubAg.sectors)
+      ? pubAg.sectors
+      : (Array.isArray(perim.sectors) ? perim.sectors : []);
+
+    return {
+      ...pubAg,
+      assignedBrandIds: pubAg.assignedBrandIds || pubAg.brand_ids || perim.brand_ids || [],
+      brands: pubAg.brands || perim.brands || [],
+      categories: pubAg.categories || Array.from(new Set(rawSectors.map(s => s.sector_key).filter(v => v && v !== '*'))),
+      categoryKeys: pubAg.categoryKeys || Array.from(new Set(rawSectors.map(s => s.category_key).filter(Boolean)))
+    };
+  }
+  return null;
+}
+
 function getScopedCatalogsForCurrentUser(ag) {
   const allCats = ag.catalogs || [];
   if (appState.session?.role !== 'agent') return allCats;
@@ -236,10 +259,8 @@ function getScopedCatalogsForCurrentUser(ag) {
 function getScopedProductsForCurrentUser(ag, cat) {
   if (!cat) return [];
   const rawProds = cat.products || [];
-  if (appState.session?.role !== 'agent') return rawProds;
-
-  const agent = getActiveCatalogAgent();
-  if (!agent) return [];
+  const agent = getEffectivePerimeterAgent();
+  if (!agent) return rawProds;
 
   const brandIdSet = new Set((agent.assignedBrandIds || []).map(id => String(id).trim()).filter(Boolean));
   const brandNameSet = new Set((agent.brands || []).map(b => String(b).trim().toLowerCase()).filter(Boolean));
@@ -320,14 +341,7 @@ function openCatalogScreen() {
 
   const switcher = document.getElementById('cat-catalog-switcher');
   if (switcher) {
-    switcher.innerHTML = visibleCatalogs.map(c => `<option value="${c.id}" ${c.id === ag.activeCatalogId ? 'selected' : ''}>${c.name}</option>`).join('');
-    switcher.classList.toggle('hidden', visibleCatalogs.length <= 1);
-  }
-
-  const activeAgent = getActiveCatalogAgent();
-  document.getElementById('cat-header-title').textContent = ag.name;
-  document.getElementById('cat-header-subtitle').textContent = activeAgent
-    ? `Catalogo • Agente: ${activeAgent.full_name || activeAgent.name}`
+    switcher.innerHTML = visibleCatalogs.map(c => `<option value="${c.id}" ${c.id === ag.activeCatalogId ? 'selected' : ''}>${c.name}</option>`).join(''); switcher.classList.toggle('hidden', visibleCatalogs.length <= 1); }  const activeAgent = getActiveCatalogAgent(); document.getElementById('cat-header-title').textContent = ag.name; document.getElementById('cat-header-subtitle').textContent = activeAgent ? `Catalogo • Agente: ${activeAgent.full_name || activeAgent.name}`
     : 'Catalogo';
 
   const logoutBtn = document.getElementById('cat-logout-btn');
@@ -353,29 +367,28 @@ function populateCatalogFilters() {
   const ag = getCurrentAgency();
   const cat = getActiveCatalog(ag);
   const products = getScopedProductsForCurrentUser(ag, cat);
-  const isAgent = appState.session?.role === 'agent';
-  const agent = isAgent ? getActiveCatalogAgent() : null;
+  const agent = getEffectivePerimeterAgent();
 
   let allowedSectors = [...new Set(products.map(p => p.sectorCategory).filter(Boolean))];
   let allowedTypes = [...new Set(products.map(p => p.productType).filter(Boolean))];
   let allowedBrands = [...new Set(products.map(p => p.brand).filter(Boolean))];
 
-  if (isAgent && agent) {
+  if (agent) {
     const agentSectors = (agent.categories || []).filter(v => v && v !== '*');
     const agentTypes = (agent.categoryKeys || []).filter(Boolean);
     const agentBrands = (agent.brands || []).filter(Boolean);
 
     if (agentSectors.length) {
-      const secSet = new Set(agentSectors.map(s => s.toLowerCase()));
-      allowedSectors = allowedSectors.filter(s => secSet.has(s.toLowerCase()));
+      const secSet = new Set(agentSectors.map(s => s.trim().toLowerCase()));
+      allowedSectors = allowedSectors.filter(s => secSet.has(s.trim().toLowerCase()));
     }
     if (agentTypes.length) {
-      const typeSet = new Set(agentTypes.map(t => t.toLowerCase()));
-      allowedTypes = allowedTypes.filter(t => typeSet.has(t.toLowerCase()));
+      const typeSet = new Set(agentTypes.map(t => t.trim().toLowerCase()));
+      allowedTypes = allowedTypes.filter(t => typeSet.has(t.trim().toLowerCase()));
     }
     if (agentBrands.length) {
-      const brandSet = new Set(agentBrands.map(b => b.toLowerCase()));
-      allowedBrands = allowedBrands.filter(b => brandSet.has(b.toLowerCase()));
+      const brandSet = new Set(agentBrands.map(b => b.trim().toLowerCase()));
+      allowedBrands = allowedBrands.filter(b => brandSet.has(b.trim().toLowerCase()));
     }
   }
 
@@ -458,11 +471,7 @@ function renderCatalogProducts() {
     if (catalogSelectedSector !== 'Tutti' && p.sectorCategory !== catalogSelectedSector) return false;
     if (catalogSelectedType !== 'Tutte' && p.productType !== catalogSelectedType) return false;
     if (catalogSelectedBrand !== 'Tutti' && p.brand !== catalogSelectedBrand) return false;
-    if (q && !(`${p.title} ${p.isbn} ${p.authors} ${p.brand} ${p.classes} ${p.sectorCategory} ${p.productType}`.toLowerCase().includes(q))) return false;
-    return true;
-  });
-
-  document.getElementById('cat-results-count').textContent = `${products.length} titoli disponibili`;
+    if (q && !(`${p.title}${p.isbn} ${p.authors}${p.brand} ${p.classes}${p.sectorCategory} ${p.productType}`.toLowerCase().includes(q))) return false; return true; });  document.getElementById('cat-results-count').textContent = `${products.length} titoli disponibili`;
 
   if (!products.length) {
     grid.innerHTML = `<div class="col-span-full bg-white rounded-3xl border border-ios-sep p-6 text-center text-xs text-ios-muted">${isAgent ? 'Nessun testo disponibile nel tuo perimetro assegnato.' : 'Nessun testo corrisponde ai filtri selezionati.'}</div>`;
@@ -473,7 +482,7 @@ function renderCatalogProducts() {
     const orderable = canOrderProduct(ag, p);
     return `
       <article onclick="openProductDetail('${p.id}')" class="cursor-pointer bg-white rounded-3xl border border-ios-sep p-3.5 flex gap-3 hover:border-ios-blue transition shadow-2xs">
-        <img src="${(p.covers && p.covers[0]) || 'https://placehold.co/240x320/E5E5EA/636366?text=Libro'}" alt="${p.title}" class="w-20 h-28 object-cover rounded-2xl book-shadow shrink-0" />
+        <img src="${(p.covers && p.covers[0]) \vert{}\vert{} 'https://placehold.co/240x320/E5E5EA/636366?text=Libro'}" alt="${p.title}" class="w-20 h-28 object-cover rounded-2xl book-shadow shrink-0" />
         <div class="min-w-0 flex-1 flex flex-col justify-between">
           <div>
             <div class="flex flex-wrap items-center gap-1">
@@ -485,8 +494,7 @@ function renderCatalogProducts() {
             <p class="text-[11px] text-ios-muted truncate mt-0.5">${p.authors || ''}</p>
           </div>
           <div class="flex items-center justify-between pt-1.5 border-t border-ios-sep">
-            <span class="text-[10px] font-mono text-ios-muted">${p.isbn || ''}</span>
-            ${orderable
+            <span class="text-[10px] font-mono text-ios-muted">${p.isbn \vert{}\vert{} ''}</span>${orderable
               ? `<button type="button" onclick="event.stopPropagation();openDirectOrderForProduct('${p.id}')" class="text-[10px] font-extrabold text-white bg-ios-orange hover:opacity-95 px-2.5 py-1 rounded-full">Ordina</button>`
               : ''}
           </div>
@@ -516,7 +524,7 @@ function shareFilteredCatalogView() {
     agencyId: ag.id,
     catalogId: cat ? cat.id : null,
     agentId: agent ? agent.id : null,
-    title: cat ? `${ag.name} – ${cat.name}` : ag.name,
+    title: cat ? `${ag.name} –${cat.name}` : ag.name,
     url: shareUrl.toString()
   });
 }
@@ -628,130 +636,4 @@ function shareSingleProduct() {
 function renderDetailStars() {
   const row = document.getElementById('detail-stars-row');
   row.innerHTML = [1, 2, 3, 4, 5].map(n => `
-    <button type="button" onclick="rateActiveProduct(${n})" class="text-xl text-ios-orange hover:scale-110 transition">★</button>
-  `).join('');
-}
-
-function rateActiveProduct(stars) {
-  document.getElementById('detail-rating-summary').textContent = `Hai votato ${stars}/5 stelle`;
-  showToast(`Valutazione ${stars} ★ registrata`);
-}
-
-function openOrderRequestModal() {
-  const ag = getCurrentAgency();
-  const cat = getActiveCatalog(ag);
-  const prod = cat ? cat.products.find(p => p.id === activeDetailProductId) : null;
-  if (!prod || !canOrderProduct(ag, prod)) return;
-  pendingOrderPhotoDataUrl = '';
-  document.getElementById('order-modal-cover').src = (prod.covers && prod.covers[0]) || '';
-  document.getElementById('order-modal-title').textContent = prod.title;
-  document.getElementById('order-modal-isbn').textContent = 'ISBN: ' + (prod.isbn || '—');
-  document.getElementById('order-qty').value = 1;
-  document.getElementById('order-school').value = '';
-  document.getElementById('modal-order-request').classList.remove('hidden');
-  if (window.lucide?.createIcons) window.lucide.createIcons();
-}
-
-function handleOrderPhotoSelect(e) {
-  const file = e.target.files && e.target.files[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = ev => {
-    pendingOrderPhotoDataUrl = ev.target.result;
-    document.getElementById('order-modal-cover').src = pendingOrderPhotoDataUrl;
-    showToast('Foto copertina acquisita');
-  };
-  reader.readAsDataURL(file);
-}
-
-async function submitOrderRequest(e) {
-  e.preventDefault();
-  const ag = getCurrentAgency();
-  const cat = getActiveCatalog(ag);
-  const prod = cat ? cat.products.find(p => p.id === activeDetailProductId) : null;
-  if (!prod || !ag.id) return;
-
-  const qty = Number(document.getElementById('order-qty').value || 1);
-  const teacher = document.getElementById('order-teacher').value.trim();
-  const school = document.getElementById('order-school').value.trim();
-  const comune = document.getElementById('order-comune').value.trim();
-  const extraNotes = document.getElementById('order-notes')?.value?.trim() || '';
-  const agent = getActiveCatalogAgent();
-
-  try {
-    await submitProductCopyOrder({
-      agencyId: ag.id,
-      productId: prod.id,
-      quantity: qty,
-      customerName: teacher,
-      customerContact: `${school} (${comune})`,
-      notes: JSON.stringify({ school, comune, notes: extraNotes, photo: pendingOrderPhotoDataUrl || '' }),
-      agentId: agent?.id || publicShareAgentId || null
-    });
-
-    if (appState.session && appState.session.role !== 'agent') {
-      await syncWorkspaceIntoAppState();
-    }
-    closeModal('modal-order-request');
-    showToast('Richiesta inviata e salvata su Supabase!');
-  } catch (err) {
-    showToast(err.message || 'Errore durante l’invio della richiesta');
-  }
-}
-
-function openAgentContactModal(withBookContext) {
-  const ag = getCurrentAgency();
-  const agent = getActiveCatalogAgent() || ag.agents[0];
-  const name = agent ? (agent.full_name || agent.name) : ag.name;
-  const phone = agent ? agent.phone : (ag.phone || '');
-  const wa = agent ? agent.whatsapp : '';
-  const email = agent?.email || ag.ordersEmail || ag.adminEmail;
-
-  document.getElementById('contact-agent-name').textContent = name;
-  document.getElementById('contact-agent-zones').textContent = 'Referente catalogo';
-
-  const bookTitle = withBookContext ? document.getElementById('detail-title').textContent : '';
-  const msg = encodeURIComponent(bookTitle ? `Buongiorno, vorrei informazioni sul testo "${bookTitle}".` : `Buongiorno, vorrei informazioni sul catalogo ${ag.name}.`);
-
-  const actions = [];
-  if (phone) {
-    actions.push(`<button type="button" onclick="trackAgencyPhoneContact({ agencyId: '${ag.id}', agentId: ${agent?.id ? `'${agent.id}'` : 'null'}, phoneNumber: '${phone}' })" class="w-full py-3 rounded-2xl bg-ios-blue text-white font-extrabold text-xs text-center">Chiama (${phone})</button>`);
-  }
-  if (wa) {
-    const waNum = wa.replace(/[^\d]/g, '');
-    actions.push(`<a href="https://wa.me/${waNum}?text=${msg}" target="_blank" class="w-full py-3 rounded-2xl bg-ios-green text-white font-extrabold text-xs text-center">Scrivi su WhatsApp</a>`);
-  }
-  if (email) {
-    actions.push(`<a href="mailto:${email}?subject=Richiesta%20Catalogo&body=${msg}" class="w-full py-3 rounded-2xl bg-ios-bg border border-ios-hairline text-ios-ink font-extrabold text-xs text-center">Invia Email (${email})</a>`);
-  }
-  document.getElementById('contact-agent-actions').innerHTML = actions.join('');
-  document.getElementById('modal-agent-contact').classList.remove('hidden');
-}
-
-window.getCatalogRouteParamsFromUrl = getCatalogRouteParamsFromUrl;
-window.loadPublicCatalogShareRpc = loadPublicCatalogShareRpc;
-window.loadPublicProductByRpc = loadPublicProductByRpc;
-window.submitProductCopyOrder = submitProductCopyOrder;
-window.openPublicWelcomeScreen = openPublicWelcomeScreen;
-window.enterCatalogFromWelcome = enterCatalogFromWelcome;
-window.openCatalogFromBackend = openCatalogFromBackend;
-window.returnToBackendFromPreview = returnToBackendFromPreview;
-window.openCatalogScreen = openCatalogScreen;
-window.switchCatalogViewActiveCatalog = switchCatalogViewActiveCatalog;
-window.selectCatalogSector = selectCatalogSector;
-window.selectCatalogType = selectCatalogType;
-window.selectCatalogBrand = selectCatalogBrand;
-window.renderCatalogProducts = renderCatalogProducts;
-window.shareFilteredCatalogView = shareFilteredCatalogView;
-window.openProductDetail = openProductDetail;
-window.openDirectOrderForProduct = openDirectOrderForProduct;
-window.closeProductDetail = closeProductDetail;
-window.stepDetailCarousel = stepDetailCarousel;
-window.goDetailSlide = goDetailSlide;
-window.copyDetailIsbn = copyDetailIsbn;
-window.shareSingleProduct = shareSingleProduct;
-window.rateActiveProduct = rateActiveProduct;
-window.openOrderRequestModal = openOrderRequestModal;
-window.handleOrderPhotoSelect = handleOrderPhotoSelect;
-window.submitOrderRequest = submitOrderRequest;
-window.openAgentContactModal = openAgentContactModal;
+    <button type="button" onclick="
