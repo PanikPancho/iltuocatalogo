@@ -1,127 +1,102 @@
 // ============================================================================
-// BLOCCO 4 – CATALOGO PUBBLICO / AGENTE & INVIO ORDINI
+// CATALOGO PUBBLICO / AGENTE, PAGINA TRANSITORIA & RICHIESTE COPIE (RPC + orders)
+// Dipendenze: js/supabase-client.js, js/tracking.js, js/auth.js
 // ============================================================================
 
 window.publicCatalogState = {
   agency: null,
   catalog: null,
-  products: []
+  products: [],
+  agent: null
 };
 
-function getCatalogSb() {
-  if (typeof window.getSupabaseClient === 'function') {
-    return window.getSupabaseClient();
-  }
-  if (window.sbClient) return window.sbClient;
-  throw new Error('Client Supabase non inizializzato.');
-}
+let isAdminCatalogPreview = false;
+let isPublicShareMode = false;
+let publicShareAgentId = null;
+let catalogSelectedSector = 'Tutti';
+let catalogSelectedType = 'Tutte';
+let catalogSelectedBrand = 'Tutti';
+let activeDetailProductId = null;
+let activeDetailSlideIdx = 0;
+let pendingOrderPhotoDataUrl = '';
 
 function getCatalogRouteParamsFromUrl() {
-  const params = new URLSearchParams(window.location.search || '');
+  const params = new URLSearchParams(window.location.search);
   return {
-    productParam: (params.get('p') || params.get('product') || '').trim() || null,
-    agencyParam: (params.get('c') || params.get('agency') || params.get('a') || '').trim() || null,
-    catalogParam: (params.get('catalog') || '').trim() || null,
-    agentParam: (params.get('agent') || '').trim() || null
+    catalogParam: params.get('catalog') || params.get('c') || null,
+    slugParam: params.get('slug') || null,
+    agencyParam: params.get('agency') || null,
+    agentParam: params.get('agent') || params.get('a') || null,
+    productParam: params.get('product') || params.get('p') || null
   };
 }
 
-async function loadPublicOrAgentCatalogView(agencyOrCatalogId) {
-  const sb = getCatalogSb();
-  const target = String(agencyOrCatalogId || '').trim();
-  if (!target) throw new Error('Identificativo catalogo o agenzia mancante.');
+function isUuid(val) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(val || '').trim());
+}
 
-  const { data: rpcData, error: rpcError } = await sb.rpc('get_public_catalog', {
-    p_agency_id: target
+async function loadPublicCatalogShareRpc({ agencyId = null, catalogId = null, agentId = null, slug = null }) {
+  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
+
+  let resolvedCatalogId = catalogId && isUuid(catalogId) ? catalogId.trim() : null;
+  let resolvedSlug = slug ? String(slug).trim() : null;
+  if (!resolvedSlug && catalogId && !isUuid(catalogId)) {
+    resolvedSlug = String(catalogId).trim();
+  }
+  const resolvedAgencyId = agencyId && isUuid(agencyId) ? agencyId.trim() : null;
+  const resolvedAgentId = agentId && isUuid(agentId) ? agentId.trim() : null;
+
+  const { data, error } = await window.sbClient.rpc('get_public_catalog_share', {
+    p_agency_id: resolvedAgencyId,
+    p_catalog_id: resolvedCatalogId,
+    p_agent_id: resolvedAgentId,
+    p_slug: resolvedSlug
   });
 
-  if (rpcError) {
-    throw new Error(
-      typeof window.mapSupabaseErrorToItalian === 'function'
-        ? window.mapSupabaseErrorToItalian(rpcError)
-        : rpcError.message
-    );
+  if (error) {
+    throw new Error(mapSupabaseErrorToItalian(error));
   }
-
-  if (rpcData && rpcData.agency) {
-    const agencyObj = rpcData.agency;
-    const productsList = Array.isArray(rpcData.products) ? rpcData.products : [];
-    const catalogObj = {
-      id: `public-${agencyObj.id || target}`,
-      agency_id: agencyObj.id || target,
-      title: `Catalogo ${agencyObj.agency_name || agencyObj.name || ''}`.trim(),
-      sector_category: '',
-      is_published: true
-    };
-
-    window.publicCatalogState = {
-      agency: agencyObj,
-      catalog: catalogObj,
-      products: productsList
-    };
-    return window.publicCatalogState;
-  }
-
-  const { data: catalog, error: catError } = await sb
-    .from('catalogs')
-    .select('id, agency_id, title, sector_category, is_published, created_at')
-    .eq('is_published', true)
-    .eq('id', target)
-    .single();
-
-  if (catError || !catalog) {
-    throw new Error('Catalogo non trovato o non ancora pubblicato.');
-  }
-
-  const [resAgency, resProducts] = await Promise.all([
-    sb
-      .from('agencies')
-      .select('id, name, contact_email, status, can_order_default')
-      .eq('id', catalog.agency_id)
-      .single(),
-    sb
-      .from('products')
-      .select('id, agency_id, catalog_id, title, product_type, order_enabled, is_public, allow_public_copies, images_json, sort_order, created_at')
-      .eq('catalog_id', catalog.id)
-      .order('sort_order', { ascending: true })
-  ]);
-
-  if (resAgency.error || !resAgency.data) {
-    throw new Error('Dati agenzia non disponibili.');
-  }
-  if (resAgency.data.status === 'suspended') {
-    throw new Error('Questo catalogo non è al momento disponibile.');
-  }
-  if (resProducts.error) {
-    throw new Error(
-      typeof window.mapSupabaseErrorToItalian === 'function'
-        ? window.mapSupabaseErrorToItalian(resProducts.error)
-        : resProducts.error.message
-    );
+  if (!data) {
+    return null;
   }
 
   window.publicCatalogState = {
-    agency: resAgency.data,
-    catalog,
-    products: resProducts.data || []
+    agency: data.agency || null,
+    catalog: data.catalog || null,
+    products: Array.isArray(data.products) ? data.products : [],
+    agent: data.agent || null
   };
 
   return window.publicCatalogState;
 }
 
-/**
- * Invia un ordine / richiesta copie su public.orders
- * Colonne reali: agency_id, agent_id, product_id, quantity, status, notes
- */
+async function loadPublicProductByRpc(productId) {
+  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
+  const cleanId = String(productId || '').trim();
+  if (!isUuid(cleanId)) {
+    throw new Error('Identificativo prodotto non valido.');
+  }
+
+  const { data, error } = await window.sbClient.rpc('get_public_product', {
+    p_product_id: cleanId
+  });
+
+  if (error) {
+    throw new Error(mapSupabaseErrorToItalian(error));
+  }
+  return data || null;
+}
+
 async function submitProductCopyOrder({
   agencyId,
   productId,
   quantity,
   customerName,
   customerContact = '',
-  notes = ''
+  notes = '',
+  agentId = null
 }) {
-  const sb = getCatalogSb();
+  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
 
   const cleanQty = Number(quantity || 0);
   const cleanCustomer = String(customerName || '').trim();
@@ -138,48 +113,599 @@ async function submitProductCopyOrder({
 
   const authUser = window.currentAuthContext?.user || null;
   const authProfile = window.currentAuthContext?.profile || null;
+  const resolvedAgentId = authProfile?.role === 'agent'
+    ? authUser.id
+    : (agentId && isUuid(agentId) ? agentId.trim() : (publicShareAgentId && isUuid(publicShareAgentId) ? publicShareAgentId.trim() : null));
 
-  let extraObj = {};
-  if (typeof notes === 'string' && notes.trim().startsWith('{')) {
-    try {
-      extraObj = JSON.parse(notes);
-    } catch (_) {
-      extraObj = { rawNotes: notes.trim() };
+  if (isPublicShareMode && !authUser) {
+    const { data: reqId, error: rpcErr } = await window.sbClient.rpc('submit_public_copy_request', {
+      p_product_id: productId,
+      p_quantity: Math.floor(cleanQty),
+      p_customer_name: cleanCustomer,
+      p_customer_contact: String(customerContact || '').trim() || '',
+      p_notes: String(notes || '').trim() || null,
+      p_agent_id: resolvedAgentId
+    });
+
+    if (rpcErr) {
+      throw new Error(mapSupabaseErrorToItalian(rpcErr));
     }
-  } else if (notes) {
-    extraObj = { rawNotes: String(notes).trim() };
+    return { id: reqId, public_copy_request: true };
   }
-
-  const serializedNotes = JSON.stringify({
-    teacher: cleanCustomer,
-    contact: String(customerContact || '').trim(),
-    school: extraObj.school || String(customerContact || '').trim(),
-    comune: extraObj.comune || '',
-    photo: extraObj.photo || ''
-  });
 
   const payload = {
     agency_id: agencyId,
     product_id: productId,
-    agent_id: authProfile?.role === 'agent' ? authUser.id : null,
+    agent_id: resolvedAgentId,
     quantity: Math.floor(cleanQty),
-    notes: serializedNotes,
+    customer_name: cleanCustomer,
+    customer_contact: String(customerContact || '').trim() || null,
+    notes: String(notes || '').trim() || null,
     status: 'new'
   };
 
-  const { data, error } = await sb
+  const { data, error } = await window.sbClient
     .from('orders')
     .insert(payload)
-    .select('id, agency_id, product_id, quantity, status, created_at')
+    .select('*')
     .single();
 
   if (error) {
-    throw new Error(
-      typeof window.mapSupabaseErrorToItalian === 'function'
-        ? window.mapSupabaseErrorToItalian(error)
-        : error.message
-    );
+    throw new Error(mapSupabaseErrorToItalian(error));
   }
 
   return data;
 }
+
+function openPublicWelcomeScreen({ agencyName, catalogName, agent }) {
+  document.documentElement.classList.remove('is-public-share-boot');
+  document.getElementById('view-auth')?.classList.add('hidden');
+  document.getElementById('view-backend')?.classList.add('hidden');
+  document.getElementById('view-catalog')?.classList.add('hidden');
+
+  const welcome = document.getElementById('view-public-welcome');
+  if (!welcome) {
+    openCatalogScreen();
+    return;
+  }
+
+  const displayAgentName = agent?.full_name || agent?.name || agencyName || 'Referente Catalogo';
+  const initials = displayAgentName.split(' ').map(s => s[0]).slice(0, 2).join('').toUpperCase() || 'EC';
+  const avatarUrl = agent?.avatar_url || '';
+
+  const avatarImg = document.getElementById('pub-welcome-avatar-img');
+  const avatarInit = document.getElementById('pub-welcome-avatar-initials');
+  if (avatarImg && avatarInit) {
+    if (avatarUrl) {
+      avatarImg.src = avatarUrl;
+      avatarImg.classList.remove('hidden');
+      avatarInit.classList.add('hidden');
+    } else {
+      avatarImg.src = '';
+      avatarImg.classList.add('hidden');
+      avatarInit.textContent = initials;
+      avatarInit.classList.remove('hidden');
+    }
+  }
+
+  const nameEl = document.getElementById('pub-welcome-agent-name');
+  const agencyEl = document.getElementById('pub-welcome-agency-name');
+  const catEl = document.getElementById('pub-welcome-catalog-name');
+
+  if (nameEl) nameEl.textContent = agent ? (agent.full_name || agent.name || 'Agente') : (agencyName || 'Catalogo Condiviso');
+  if (agencyEl) agencyEl.textContent = agencyName || '';
+  if (catEl) catEl.textContent = catalogName || 'Catalogo Editoriale';
+
+  welcome.classList.remove('hidden');
+  if (window.lucide?.createIcons) window.lucide.createIcons();
+}
+
+function enterCatalogFromWelcome() {
+  document.getElementById('view-public-welcome')?.classList.add('hidden');
+  openCatalogScreen();
+  if (isPublicShareMode) {
+    document.getElementById('cat-logout-btn')?.classList.add('hidden');
+    document.getElementById('cat-admin-preview-bar')?.classList.add('hidden');
+  }
+}
+
+function getActiveCatalogAgent() {
+  const ag = getCurrentAgency();
+  if (appState.session && appState.session.role === 'agent') {
+    return ag.agents.find(a => a.id === appState.session.agentId) || null;
+  }
+  if (window.publicCatalogState?.agent) {
+    return window.publicCatalogState.agent;
+  }
+  return null;
+}
+
+function getScopedCatalogsForCurrentUser(ag) {
+  const allCats = ag.catalogs || [];
+  if (appState.session?.role !== 'agent') return allCats;
+
+  const agent = getActiveCatalogAgent();
+  const assignedIds = agent?.assignedCatalogIds || [];
+  if (!assignedIds.length) {
+    return [];
+  }
+  const allowedSet = new Set(assignedIds);
+  return allCats.filter(c => allowedSet.has(c.id));
+}
+
+function getScopedProductsForCurrentUser(ag, cat) {
+  if (!cat) return [];
+  const rawProds = cat.products || [];
+  if (appState.session?.role !== 'agent') return rawProds;
+
+  const agent = getActiveCatalogAgent();
+  if (!agent) return [];
+
+  const brandIdSet = new Set((agent.assignedBrandIds || []).map(id => String(id)));
+  const brandNameSet = new Set((agent.brands || []).map(b => String(b).toLowerCase()));
+  const sectorSet = new Set((agent.categories || []).map(s => String(s).toLowerCase()));
+  const catKeySet = new Set((agent.categoryKeys || []).map(k => String(k).toLowerCase()));
+
+  if (!brandIdSet.size && !brandNameSet.size && !sectorSet.size && !catKeySet.size) {
+    return [];
+  }
+
+  return rawProds.filter(p => {
+    const matchesBrand =
+      (!brandIdSet.size && !brandNameSet.size) ||
+      (p.brandId && brandIdSet.has(String(p.brandId))) ||
+      (p.brand && brandNameSet.has(String(p.brand).toLowerCase()));
+
+    const matchesSector =
+      (!sectorSet.size && !catKeySet.size) ||
+      (p.sectorCategory && sectorSet.has(String(p.sectorCategory).toLowerCase())) ||
+      (p.productType && catKeySet.has(String(p.productType).toLowerCase()));
+
+    return matchesBrand && matchesSector;
+  });
+}
+
+function openCatalogFromBackend() {
+  if (!appState.session || appState.session.role === 'agent') return;
+  isAdminCatalogPreview = true;
+  openCatalogScreen();
+}
+
+function returnToBackendFromPreview() {
+  if (!appState.session || appState.session.role === 'agent') {
+    openCatalogScreen();
+    return;
+  }
+  isAdminCatalogPreview = false;
+  openCatalogScreen();
+  openBackendScreen();
+}
+
+function openCatalogScreen() {
+  const ag = getCurrentAgency();
+  const isAgent = appState.session?.role === 'agent';
+  const visibleCatalogs = getScopedCatalogsForCurrentUser(ag);
+
+  if (isAgent) {
+    if (visibleCatalogs.length && !visibleCatalogs.some(c => c.id === ag.activeCatalogId)) {
+      ag.activeCatalogId = visibleCatalogs[0].id;
+    } else if (!visibleCatalogs.length) {
+      ag.activeCatalogId = null;
+    }
+  }
+
+  document.getElementById('view-auth')?.classList.add('hidden');
+  document.getElementById('view-backend')?.classList.add('hidden');
+  document.getElementById('view-public-welcome')?.classList.add('hidden');
+  document.getElementById('view-catalog')?.classList.remove('hidden');
+
+  const previewBar = document.getElementById('cat-admin-preview-bar');
+  previewBar?.classList.toggle('hidden', !isAdminCatalogPreview || isPublicShareMode || isAgent);
+  const prevName = document.getElementById('cat-preview-agency-name');
+  if (prevName) prevName.textContent = ag.name;
+
+  const switcher = document.getElementById('cat-catalog-switcher');
+  if (switcher) {
+    switcher.innerHTML = visibleCatalogs.map(c => `<option value="${c.id}" ${c.id === ag.activeCatalogId ? 'selected' : ''}>${c.name}</option>`).join('');
+    switcher.classList.toggle('hidden', visibleCatalogs.length <= 1);
+  }
+
+  const activeAgent = getActiveCatalogAgent();
+  document.getElementById('cat-header-title').textContent = ag.name;
+  document.getElementById('cat-header-subtitle').textContent = activeAgent
+    ? `Catalogo • Agente: ${activeAgent.full_name || activeAgent.name}`
+    : 'Catalogo';
+
+  const logoutBtn = document.getElementById('cat-logout-btn');
+  if (logoutBtn) logoutBtn.classList.toggle('hidden', isPublicShareMode || !appState.session);
+
+  populateCatalogFilters();
+  renderCatalogProducts();
+  updateAgentBanner();
+  if (window.lucide?.createIcons) window.lucide.createIcons();
+}
+
+function switchCatalogViewActiveCatalog(catId) {
+  const ag = getCurrentAgency();
+  ag.activeCatalogId = catId;
+  catalogSelectedSector = 'Tutti';
+  catalogSelectedType = 'Tutte';
+  catalogSelectedBrand = 'Tutti';
+  populateCatalogFilters();
+  renderCatalogProducts();
+}
+
+function populateCatalogFilters() {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const products = getScopedProductsForCurrentUser(ag, cat);
+
+  const sectors = ['Tutti', ...new Set(products.map(p => p.sectorCategory).filter(Boolean))];
+  const types = ['Tutte', ...new Set(products.map(p => p.productType).filter(Boolean))];
+  const brands = ['Tutti', ...new Set(products.map(p => p.brand).filter(Boolean))];
+
+  if (!sectors.includes(catalogSelectedSector)) catalogSelectedSector = 'Tutti';
+  if (!types.includes(catalogSelectedType)) catalogSelectedType = 'Tutte';
+  if (!brands.includes(catalogSelectedBrand)) catalogSelectedBrand = 'Tutti';
+
+  document.getElementById('cat-sector-pills').innerHTML = sectors.map(s => `
+    <button type="button" onclick="selectCatalogSector('${s}')" class="px-3 py-1 rounded-full text-xs font-bold shrink-0 transition ${catalogSelectedSector === s ? 'bg-ios-blue text-white' : 'bg-white border border-ios-hairline text-ios-ink'}">${s}</button>
+  `).join('');
+
+  document.getElementById('cat-type-pills').innerHTML = types.map(t => `
+    <button type="button" onclick="selectCatalogType('${t}')" class="px-3 py-1 rounded-full text-[11px] font-bold shrink-0 transition ${catalogSelectedType === t ? 'bg-ios-orange text-white' : 'bg-amber-50 border border-amber-200 text-amber-900'}">${t}</button>
+  `).join('');
+
+  document.getElementById('cat-brand-pills').innerHTML = brands.map(b => `
+    <button type="button" onclick="selectCatalogBrand('${b}')" class="px-3 py-1 rounded-full text-[11px] font-bold shrink-0 transition ${catalogSelectedBrand === b ? 'bg-ios-ink text-white' : 'bg-ios-bg text-ios-muted'}">${b}</button>
+  `).join('');
+}
+
+function selectCatalogSector(sec) {
+  catalogSelectedSector = sec;
+  populateCatalogFilters();
+  renderCatalogProducts();
+}
+
+function selectCatalogType(type) {
+  catalogSelectedType = type;
+  populateCatalogFilters();
+  renderCatalogProducts();
+}
+
+function selectCatalogBrand(brand) {
+  catalogSelectedBrand = brand;
+  populateCatalogFilters();
+  renderCatalogProducts();
+}
+
+function updateAgentBanner() {
+  const ag = getCurrentAgency();
+  const agent = getActiveCatalogAgent() || ag.agents[0];
+  document.getElementById('cat-agent-banner-name').textContent = agent ? (agent.full_name || agent.name) : ag.name;
+  document.getElementById('cat-agent-banner-meta').textContent = `Contatto diretto: ${ag.ordersEmail || ag.adminEmail || ''}`;
+}
+
+function canOrderProduct(ag, prod) {
+  if (!prod) return false;
+  if (isPublicShareMode && !appState.session) {
+    return Boolean(prod.allowPublicCopies);
+  }
+  return isProductTypeOrderable(ag, prod.productType) || Boolean(prod.allowPublicCopies);
+}
+
+function renderCatalogProducts() {
+  const ag = getCurrentAgency();
+  const isAgent = appState.session?.role === 'agent';
+  const visibleCatalogs = getScopedCatalogsForCurrentUser(ag);
+  const grid = document.getElementById('cat-products-grid');
+
+  if (isAgent && !visibleCatalogs.length) {
+    document.getElementById('cat-results-count').textContent = '0 titoli';
+    grid.innerHTML = '<div class="col-span-full bg-white rounded-3xl border border-ios-sep p-6 text-center text-xs text-ios-muted">Nessun catalogo o perimetro ancora assegnato al tuo account agente. Contatta l’agenzia.</div>';
+    return;
+  }
+
+  const cat = getActiveCatalog(ag);
+  const q = (document.getElementById('cat-search-input')?.value || '').trim().toLowerCase();
+
+  const products = getScopedProductsForCurrentUser(ag, cat).filter(p => {
+    if (catalogSelectedSector !== 'Tutti' && p.sectorCategory !== catalogSelectedSector) return false;
+    if (catalogSelectedType !== 'Tutte' && p.productType !== catalogSelectedType) return false;
+    if (catalogSelectedBrand !== 'Tutti' && p.brand !== catalogSelectedBrand) return false;
+    if (q && !(`${p.title} ${p.isbn} ${p.authors} ${p.brand} ${p.classes} ${p.sectorCategory} ${p.productType}`.toLowerCase().includes(q))) return false;
+    return true;
+  });
+
+  document.getElementById('cat-results-count').textContent = `${products.length} titoli disponibili`;
+
+  if (!products.length) {
+    grid.innerHTML = `<div class="col-span-full bg-white rounded-3xl border border-ios-sep p-6 text-center text-xs text-ios-muted">${isAgent ? 'Nessun testo disponibile nel tuo perimetro assegnato.' : 'Nessun testo corrisponde ai filtri selezionati.'}</div>`;
+    return;
+  }
+
+  grid.innerHTML = products.map(p => {
+    const orderable = canOrderProduct(ag, p);
+    return `
+      <article onclick="openProductDetail('${p.id}')" class="cursor-pointer bg-white rounded-3xl border border-ios-sep p-3.5 flex gap-3 hover:border-ios-blue transition shadow-2xs">
+        <img src="${(p.covers && p.covers[0]) || 'https://placehold.co/240x320/E5E5EA/636366?text=Libro'}" alt="${p.title}" class="w-20 h-28 object-cover rounded-2xl book-shadow shrink-0" />
+        <div class="min-w-0 flex-1 flex flex-col justify-between">
+          <div>
+            <div class="flex flex-wrap items-center gap-1">
+              <span class="text-[10px] font-extrabold bg-blue-50 text-ios-blue px-2 py-0.5 rounded-full">${p.brand || 'Editore'}</span>
+              <span class="text-[10px] font-bold bg-ios-bg text-ios-ink px-2 py-0.5 rounded-full">${p.sectorCategory || ''}</span>
+              <span class="text-[10px] font-bold bg-amber-50 text-amber-900 px-2 py-0.5 rounded-full">${p.productType || ''}</span>
+            </div>
+            <h3 class="text-sm font-black text-ios-ink leading-snug line-clamp-2 mt-1">${p.title}</h3>
+            <p class="text-[11px] text-ios-muted truncate mt-0.5">${p.authors || ''}</p>
+          </div>
+          <div class="flex items-center justify-between pt-1.5 border-t border-ios-sep">
+            <span class="text-[10px] font-mono text-ios-muted">${p.isbn || ''}</span>
+            ${orderable
+              ? `<button type="button" onclick="event.stopPropagation();openDirectOrderForProduct('${p.id}')" class="text-[10px] font-extrabold text-white bg-ios-orange hover:opacity-95 px-2.5 py-1 rounded-full">Ordina</button>`
+              : ''}
+          </div>
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+function shareFilteredCatalogView() {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const agent = getActiveCatalogAgent();
+  const shareUrl = new URL(`${window.location.origin}${window.location.pathname}`);
+  if (cat?.publicSlug) {
+    shareUrl.searchParams.set('slug', cat.publicSlug);
+  } else if (cat?.id) {
+    shareUrl.searchParams.set('catalog', cat.id);
+  } else if (ag?.id) {
+    shareUrl.searchParams.set('agency', ag.id);
+  }
+  if (agent?.id) {
+    shareUrl.searchParams.set('agent', agent.id);
+  }
+
+  shareAndTrackCatalog({
+    agencyId: ag.id,
+    catalogId: cat ? cat.id : null,
+    agentId: agent ? agent.id : null,
+    title: cat ? `${ag.name} – ${cat.name}` : ag.name,
+    url: shareUrl.toString()
+  });
+}
+
+function openProductDetail(prodId) {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const prod = cat ? cat.products.find(p => p.id === prodId) : null;
+  if (!prod) return;
+
+  activeDetailProductId = prod.id;
+  activeDetailSlideIdx = 0;
+
+  document.getElementById('detail-brand-badge').textContent = prod.brand || 'Editore';
+  document.getElementById('detail-sector-badge').textContent = prod.sectorCategory || 'Primaria';
+  document.getElementById('detail-type-badge').textContent = prod.productType || 'Scolastica';
+  document.getElementById('detail-classes-badge').textContent = prod.classes || 'Tutte le classi';
+  document.getElementById('detail-title').textContent = prod.title;
+  document.getElementById('detail-authors').textContent = prod.authors || '';
+  document.getElementById('detail-isbn').textContent = prod.isbn || '—';
+  document.getElementById('detail-description').textContent = prod.description || '';
+
+  const orderable = canOrderProduct(ag, prod);
+  document.getElementById('detail-order-cta-box').classList.toggle('hidden', !orderable);
+
+  const agent = getActiveCatalogAgent() || ag.agents[0];
+  document.getElementById('detail-agent-name').textContent = agent ? (agent.full_name || agent.name) : ag.name;
+
+  buildDetailCarousel(prod);
+  renderDetailStars();
+  document.getElementById('product-detail-overlay').classList.remove('hidden');
+  if (window.lucide?.createIcons) window.lucide.createIcons();
+}
+
+function openDirectOrderForProduct(prodId) {
+  activeDetailProductId = prodId;
+  openOrderRequestModal();
+}
+
+function closeProductDetail() {
+  document.getElementById('product-detail-overlay').classList.add('hidden');
+}
+
+function buildDetailCarousel(prod) {
+  const covers = (prod.covers && prod.covers.length)
+    ? prod.covers
+    : ['https://placehold.co/320x440/007AFF/FFFFFF?text=Copertina'];
+  const img = document.getElementById('detail-cover-img');
+  img.src = covers[activeDetailSlideIdx] || covers[0];
+
+  const hasMulti = covers.length > 1;
+  document.getElementById('detail-carousel-prev').classList.toggle('hidden', !hasMulti);
+  document.getElementById('detail-carousel-next').classList.toggle('hidden', !hasMulti);
+
+  document.getElementById('detail-carousel-dots').innerHTML = hasMulti
+    ? covers.map((_, idx) => `<button type="button" onclick="goDetailSlide(${idx})" class="w-2 h-2 rounded-full ${idx === activeDetailSlideIdx ? 'bg-ios-blue' : 'bg-ios-hairline'}"></button>`).join('')
+    : '';
+}
+
+function stepDetailCarousel(delta) {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const prod = cat ? cat.products.find(p => p.id === activeDetailProductId) : null;
+  if (!prod || !prod.covers || prod.covers.length <= 1) return;
+  activeDetailSlideIdx = (activeDetailSlideIdx + delta + prod.covers.length) % prod.covers.length;
+  buildDetailCarousel(prod);
+}
+
+function goDetailSlide(idx) {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const prod = cat ? cat.products.find(p => p.id === activeDetailProductId) : null;
+  if (!prod) return;
+  activeDetailSlideIdx = idx;
+  buildDetailCarousel(prod);
+}
+
+function copyDetailIsbn() {
+  const isbn = document.getElementById('detail-isbn').textContent;
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(isbn).catch(() => {});
+  }
+  showToast('ISBN copiato: ' + isbn);
+}
+
+function shareSingleProduct() {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const prod = cat ? cat.products.find(p => p.id === activeDetailProductId) : null;
+  const agent = getActiveCatalogAgent();
+  const title = document.getElementById('detail-title').textContent;
+
+  const shareUrl = new URL(`${window.location.origin}${window.location.pathname}`);
+  if (prod?.id) shareUrl.searchParams.set('product', prod.id);
+  if (cat?.id && isUuid(cat.id)) shareUrl.searchParams.set('catalog', cat.id);
+  if (agent?.id) shareUrl.searchParams.set('agent', agent.id);
+
+  shareAndTrackProduct({
+    agencyId: ag.id,
+    catalogId: cat ? cat.id : null,
+    productId: prod ? prod.id : activeDetailProductId,
+    agentId: agent ? agent.id : null,
+    title,
+    url: shareUrl.toString()
+  });
+}
+
+function renderDetailStars() {
+  const row = document.getElementById('detail-stars-row');
+  row.innerHTML = [1, 2, 3, 4, 5].map(n => `
+    <button type="button" onclick="rateActiveProduct(${n})" class="text-xl text-ios-orange hover:scale-110 transition">★</button>
+  `).join('');
+}
+
+function rateActiveProduct(stars) {
+  document.getElementById('detail-rating-summary').textContent = `Hai votato ${stars}/5 stelle`;
+  showToast(`Valutazione ${stars} ★ registrata`);
+}
+
+function openOrderRequestModal() {
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const prod = cat ? cat.products.find(p => p.id === activeDetailProductId) : null;
+  if (!prod || !canOrderProduct(ag, prod)) return;
+  pendingOrderPhotoDataUrl = '';
+  document.getElementById('order-modal-cover').src = (prod.covers && prod.covers[0]) || '';
+  document.getElementById('order-modal-title').textContent = prod.title;
+  document.getElementById('order-modal-isbn').textContent = 'ISBN: ' + (prod.isbn || '—');
+  document.getElementById('order-qty').value = 1;
+  document.getElementById('order-school').value = '';
+  document.getElementById('modal-order-request').classList.remove('hidden');
+  if (window.lucide?.createIcons) window.lucide.createIcons();
+}
+
+function handleOrderPhotoSelect(e) {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = ev => {
+    pendingOrderPhotoDataUrl = ev.target.result;
+    document.getElementById('order-modal-cover').src = pendingOrderPhotoDataUrl;
+    showToast('Foto copertina acquisita');
+  };
+  reader.readAsDataURL(file);
+}
+
+async function submitOrderRequest(e) {
+  e.preventDefault();
+  const ag = getCurrentAgency();
+  const cat = getActiveCatalog(ag);
+  const prod = cat ? cat.products.find(p => p.id === activeDetailProductId) : null;
+  if (!prod || !ag.id) return;
+
+  const qty = Number(document.getElementById('order-qty').value || 1);
+  const teacher = document.getElementById('order-teacher').value.trim();
+  const school = document.getElementById('order-school').value.trim();
+  const comune = document.getElementById('order-comune').value.trim();
+  const extraNotes = document.getElementById('order-notes')?.value?.trim() || '';
+  const agent = getActiveCatalogAgent();
+
+  try {
+    await submitProductCopyOrder({
+      agencyId: ag.id,
+      productId: prod.id,
+      quantity: qty,
+      customerName: teacher,
+      customerContact: `${school} (${comune})`,
+      notes: JSON.stringify({ school, comune, notes: extraNotes, photo: pendingOrderPhotoDataUrl || '' }),
+      agentId: agent?.id || publicShareAgentId || null
+    });
+
+    if (appState.session && appState.session.role !== 'agent') {
+      await syncWorkspaceIntoAppState();
+    }
+    closeModal('modal-order-request');
+    showToast('Richiesta inviata e salvata su Supabase!');
+  } catch (err) {
+    showToast(err.message || 'Errore durante l’invio della richiesta');
+  }
+}
+
+function openAgentContactModal(withBookContext) {
+  const ag = getCurrentAgency();
+  const agent = getActiveCatalogAgent() || ag.agents[0];
+  const name = agent ? (agent.full_name || agent.name) : ag.name;
+  const phone = agent ? agent.phone : (ag.phone || '');
+  const wa = agent ? agent.whatsapp : '';
+  const email = agent?.email || ag.ordersEmail || ag.adminEmail;
+
+  document.getElementById('contact-agent-name').textContent = name;
+  document.getElementById('contact-agent-zones').textContent = 'Referente catalogo';
+
+  const bookTitle = withBookContext ? document.getElementById('detail-title').textContent : '';
+  const msg = encodeURIComponent(bookTitle ? `Buongiorno, vorrei informazioni sul testo "${bookTitle}".` : `Buongiorno, vorrei informazioni sul catalogo ${ag.name}.`);
+
+  const actions = [];
+  if (phone) {
+    actions.push(`<button type="button" onclick="trackAgencyPhoneContact({ agencyId: '${ag.id}', agentId: ${agent?.id ? `'${agent.id}'` : 'null'}, phoneNumber: '${phone}' })" class="w-full py-3 rounded-2xl bg-ios-blue text-white font-extrabold text-xs text-center">Chiama (${phone})</button>`);
+  }
+  if (wa) {
+    const waNum = wa.replace(/[^\d]/g, '');
+    actions.push(`<a href="https://wa.me/${waNum}?text=${msg}" target="_blank" class="w-full py-3 rounded-2xl bg-ios-green text-white font-extrabold text-xs text-center">Scrivi su WhatsApp</a>`);
+  }
+  if (email) {
+    actions.push(`<a href="mailto:${email}?subject=Richiesta%20Catalogo&body=${msg}" class="w-full py-3 rounded-2xl bg-ios-bg border border-ios-hairline text-ios-ink font-extrabold text-xs text-center">Invia Email (${email})</a>`);
+  }
+  document.getElementById('contact-agent-actions').innerHTML = actions.join('');
+  document.getElementById('modal-agent-contact').classList.remove('hidden');
+}
+
+window.getCatalogRouteParamsFromUrl = getCatalogRouteParamsFromUrl;
+window.loadPublicCatalogShareRpc = loadPublicCatalogShareRpc;
+window.loadPublicProductByRpc = loadPublicProductByRpc;
+window.submitProductCopyOrder = submitProductCopyOrder;
+window.openPublicWelcomeScreen = openPublicWelcomeScreen;
+window.enterCatalogFromWelcome = enterCatalogFromWelcome;
+window.openCatalogFromBackend = openCatalogFromBackend;
+window.returnToBackendFromPreview = returnToBackendFromPreview;
+window.openCatalogScreen = openCatalogScreen;
+window.switchCatalogViewActiveCatalog = switchCatalogViewActiveCatalog;
+window.selectCatalogSector = selectCatalogSector;
+window.selectCatalogType = selectCatalogType;
+window.selectCatalogBrand = selectCatalogBrand;
+window.renderCatalogProducts = renderCatalogProducts;
+window.shareFilteredCatalogView = shareFilteredCatalogView;
+window.openProductDetail = openProductDetail;
+window.openDirectOrderForProduct = openDirectOrderForProduct;
+window.closeProductDetail = closeProductDetail;
+window.stepDetailCarousel = stepDetailCarousel;
+window.goDetailSlide = goDetailSlide;
+window.copyDetailIsbn = copyDetailIsbn;
+window.shareSingleProduct = shareSingleProduct;
+window.rateActiveProduct = rateActiveProduct;
+window.openOrderRequestModal = openOrderRequestModal;
+window.handleOrderPhotoSelect = handleOrderPhotoSelect;
+window.submitOrderRequest = submitOrderRequest;
+window.openAgentContactModal = openAgentContactModal;
