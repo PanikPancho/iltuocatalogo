@@ -1153,7 +1153,7 @@ async function deleteBackendProduct(prodId) {
 }
 
 // ============================================================================
-// 6. CRUD AGENTI (LINK PERSONALE, CREA, MODIFICA, ATTIVA/DISATTIVA, CANCELLA)
+// 6. CRUD AGENTI (LINK, CREA, MODIFICA, ATTIVA/DISATTIVA, CANCELLA + PERIMETRO)
 // ============================================================================
 function renderCheckboxGroup(containerId, options, selectedValues = [], emptyLabel = 'Nessuna opzione disponibile') {
   const el = document.getElementById(containerId);
@@ -1162,11 +1162,11 @@ function renderCheckboxGroup(containerId, options, selectedValues = [], emptyLab
     el.innerHTML = `<div class="text-[11px] text-ios-muted">${emptyLabel}</div>`;
     return;
   }
-  const selectedSet = new Set((selectedValues || []).map(v => String(v).toLowerCase()));
+  const selectedSet = new Set((selectedValues || []).map(v => String(v).trim().toLowerCase()));
   el.innerHTML = options.map(opt => {
     const val = typeof opt === 'string' ? opt : opt.value;
     const label = typeof opt === 'string' ? opt : opt.label;
-    const checked = selectedSet.has(String(val).toLowerCase()) ? 'checked' : '';
+    const checked = selectedSet.has(String(val).trim().toLowerCase()) ? 'checked' : '';
     return `
       <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white border border-ios-hairline text-[11px] font-bold text-ios-ink cursor-pointer">
         <input type="checkbox" data-group="${containerId}" value="${val}" ${checked} class="w-3.5 h-3.5 rounded accent-ios-blue" />
@@ -1272,6 +1272,7 @@ function renderBackendAgentsTab() {
             Cataloghi: <strong>${linkedCatalogNames.length ? linkedCatalogNames.join(', ') : 'Nessuno'}</strong>
             ${(a.brands || []).length ? ` • Marche: <strong>${a.brands.join(', ')}</strong>` : ''}
             ${(a.categories || []).length ? ` • Settori: <strong>${a.categories.join(', ')}</strong>` : ''}
+            ${(a.categoryKeys || []).length ? ` • Tipologie: <strong>${a.categoryKeys.join(', ')}</strong>` : ''}
           </div>
         </div>
       </div>
@@ -1332,11 +1333,17 @@ function openBackendAgentModal(agentId) {
   const allSectors = ag.sectorCategories || DEFAULT_SECTORS;
   renderCheckboxGroup('be-agent-sectors-group', allSectors, agent?.categories || [], 'Nessun settore disponibile');
 
-  const catKeysVal = agent?.categoryKeys && agent.categoryKeys.length
-    ? agent.categoryKeys.join(', ')
-    : (agent?.assignedSectors?.[0]?.category_key || '');
-  const catKeyInp = document.getElementById('be-agent-category-key');
-  if (catKeyInp) catKeyInp.value = catKeysVal;
+  const allTypes = (ag.productTypes || DEFAULT_TYPES).map(t => t.name);
+  const typesContainer = document.getElementById('be-agent-types-group');
+  if (typesContainer) {
+    renderCheckboxGroup('be-agent-types-group', allTypes, agent?.categoryKeys || [], 'Nessuna tipologia disponibile');
+  } else {
+    const catKeysVal = agent?.categoryKeys && agent.categoryKeys.length
+      ? agent.categoryKeys.join(', ')
+      : (agent?.assignedSectors?.[0]?.category_key || '');
+    const catKeyInp = document.getElementById('be-agent-category-key');
+    if (catKeyInp) catKeyInp.value = catKeysVal;
+  }
 
   const zoneInp = document.getElementById('be-agent-zones');
   if (zoneInp) zoneInp.value = agent && agent.zones ? agent.zones.join(', ') : '';
@@ -1361,17 +1368,37 @@ async function saveBackendAgent(e) {
   const catalogIds = getCheckedValues('be-agent-catalogs-group');
   const brandIds = getCheckedValues('be-agent-brands-group');
   const selectedSectors = getCheckedValues('be-agent-sectors-group');
-  const categoryKey = document.getElementById('be-agent-category-key')?.value.trim() || '';
+
+  const typesContainer = document.getElementById('be-agent-types-group');
+  const selectedTypes = typesContainer
+    ? getCheckedValues('be-agent-types-group')
+    : (document.getElementById('be-agent-category-key')?.value || '')
+        .split(',')
+        .map(v => v.trim())
+        .filter(Boolean);
+
   const zonesRaw = (document.getElementById('be-agent-zones')?.value || '')
     .split(',')
     .map(z => z.trim())
     .filter(Boolean);
+  const zoneStr = zonesRaw.length ? zonesRaw.join(', ') : null;
 
-  const sectorsPayload = selectedSectors.map((sector_key, idx) => ({
-    sector_key,
-    category_key: categoryKey,
-    zone: zonesRaw[idx] || zonesRaw[0] || null
-  }));
+  const sectorsPayload = [];
+  if (selectedSectors.length && selectedTypes.length) {
+    selectedSectors.forEach(sector_key => {
+      selectedTypes.forEach(category_key => {
+        sectorsPayload.push({ sector_key, category_key, zone: zoneStr });
+      });
+    });
+  } else if (selectedSectors.length) {
+    selectedSectors.forEach(sector_key => {
+      sectorsPayload.push({ sector_key, category_key: '', zone: zoneStr });
+    });
+  } else if (selectedTypes.length) {
+    selectedTypes.forEach(category_key => {
+      sectorsPayload.push({ sector_key: '*', category_key, zone: zoneStr });
+    });
+  }
 
   try {
     await invokeCreateStaffUserEdgeFunction({
@@ -1474,10 +1501,10 @@ function openBackendCsvModal(mode) {
     document.getElementById('modal-csv-textarea').value = lines.join('\n');
   } else {
     document.getElementById('modal-csv-title').textContent = 'CSV 2 Zone & Agenti (Esporta)';
-    document.getElementById('modal-csv-hint').textContent = 'Colonne: Nome;Email;Marchi;Settori;Zone';
-    const lines = ['Nome;Email;Marchi;Settori;Zone'];
+    document.getElementById('modal-csv-hint').textContent = 'Colonne: Nome;Email;Marchi;Settori;Tipologie;Zone';
+    const lines = ['Nome;Email;Marchi;Settori;Tipologie;Zone'];
     (ag.agents || []).forEach(a => {
-      lines.push(`${a.name};${a.email};${(a.brands || []).join(',')};${(a.categories || []).join(',')};${(a.zones || []).join(',')}`);
+      lines.push(`${a.name};${a.email};${(a.brands || []).join(',')};${(a.categories || []).join(',')};${(a.categoryKeys || []).join(',')};${(a.zones || []).join(',')}`);
     });
     document.getElementById('modal-csv-textarea').value = lines.join('\n');
   }
