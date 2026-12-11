@@ -1,207 +1,112 @@
 // ============================================================================
-// MODULO GESTIONE ACCOUNT STAFF (AGENTI & MAGAZZINO) – EDUCALOGO B2B 2026
-// Dipendenze: js/supabase-client.js, js/auth.js, js/backend.js
+// CONFIGURAZIONE CLIENT SUPABASE – EDUCALOGO B2B 2026 (SOLO CHIAVE PUBBLICA)
 // ============================================================================
 (function () {
-  function resolveSupabaseClient() {
-    if (typeof window.getSupabaseClient === 'function') {
-      const client = window.getSupabaseClient();
-      if (client) return client;
-    }
+  const SUPABASE_URL = 'https://ihqoubopflylalkdrllv.supabase.co';
+  const SUPABASE_ANON_KEY = 'sb_publishable_Jl4QEtIGe3WeSrZNzAaG4w_o_Zp1JdB';
+
+  window.SUPABASE_URL = SUPABASE_URL;
+  window.SUPABASE_ANON_KEY = SUPABASE_ANON_KEY;
+
+  let clientInstance = null;
+
+  function createClientIfAvailable() {
+    if (clientInstance) return clientInstance;
     if (window.sbClient) {
-      return window.sbClient;
+      clientInstance = window.sbClient;
+      return clientInstance;
     }
-    throw new Error('Client Supabase non inizializzato.');
-  }
 
-  function formatStaffError(err) {
-    if (!err) return 'Errore sconosciuto durante la gestione dell’account staff.';
-    if (typeof window.mapSupabaseErrorToItalian === 'function') {
-      return window.mapSupabaseErrorToItalian(err);
+    const sdk = window.supabase;
+    if (!sdk || typeof sdk.createClient !== 'function') {
+      return null;
     }
-    return err.message || String(err);
-  }
 
-  function normalizeSectorsPayload(rawSectors = []) {
-    if (!Array.isArray(rawSectors)) return [];
-    const seen = new Set();
-    const result = [];
-
-    rawSectors.forEach(item => {
-      if (!item || typeof item !== 'object') return;
-      const sectorKey = String(item.sector_key || '').trim();
-      if (!sectorKey) return;
-      const categoryKey = String(item.category_key || '').trim();
-      const zone = item.zone !== undefined && item.zone !== null && String(item.zone).trim()
-        ? String(item.zone).trim()
-        : null;
-
-      const dedupKey = `${sectorKey.toLowerCase()}::${categoryKey.toLowerCase()}`;
-      if (seen.has(dedupKey)) return;
-      seen.add(dedupKey);
-
-      result.push({
-        sector_key: sectorKey,
-        category_key: categoryKey,
-        zone
-      });
+    clientInstance = sdk.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true
+      }
     });
 
-    return result;
+    window.sbClient = clientInstance;
+    return clientInstance;
   }
 
-  /**
-   * Crea o aggiorna un utente staff ('agent' o 'warehouse') tramite Edge Function
-   * `create-staff-user`, sincronizzando profilo e perimetro RLS dell'agente.
-   */
-  async function saveStaffAccountViaEdge(input = {}) {
-    const sb = resolveSupabaseClient();
+  function getSupabaseClient() {
+    const sb = createClientIfAvailable();
+    if (!sb) {
+      throw new Error('SDK Supabase non caricato o configurazione mancante in js/supabase-client.js.');
+    }
+    return sb;
+  }
 
-    const agencyId =
-      input.agency_id ||
-      window.currentAuthContext?.profile?.agency_id ||
-      (typeof window.getCurrentAgency === 'function' ? window.getCurrentAgency()?.id : null);
+  function extractErrorMessage(err) {
+    if (!err) return '';
+    if (typeof err === 'string') return err;
+    if (err.context && typeof err.context.json === 'function') {
+      return err.message || '';
+    }
+    return err.message || err.error_description || err.details || '';
+  }
 
-    if (!agencyId) {
-      throw new Error('Nessuna agenzia attiva associata alla sessione.');
+  function mapSupabaseErrorToItalian(err) {
+    if (!err) return 'Si è verificato un errore imprevisto.';
+    const raw = extractErrorMessage(err);
+    const msg = raw.toLowerCase();
+
+    if (msg.includes('invalid login credentials') || msg.includes('invalid_credentials')) {
+      return 'Email o password non corretti.';
+    }
+    if (msg.includes('email not confirmed')) {
+      return 'Conferma il tuo indirizzo email tramite il link ricevuto prima di accedere.';
+    }
+    if (msg.includes('user already registered') || msg.includes('already exists')) {
+      return 'Questo indirizzo email è già registrato.';
+    }
+    if (msg.includes('password should be at least')) {
+      return 'La password non rispetta i requisiti minimi di sicurezza.';
+    }
+    if (msg.includes('row-level security') || msg.includes('permission denied') || msg.includes('42501')) {
+      return 'Operazione non consentita dai permessi di sicurezza (RLS) su Supabase.';
+    }
+    if (msg.includes('duplicate key') || msg.includes('23505')) {
+      return 'Esiste già un record con questi dati univoci.';
+    }
+    if (msg.includes('foreign key') || msg.includes('23503')) {
+      return 'Impossibile completare l’operazione: dato collegato mancante o non valido.';
+    }
+    if (msg.includes('functionsfetcherror') || msg.includes('edge function')) {
+      return 'Errore di comunicazione con la Edge Function su Supabase.';
+    }
+    if (msg.includes('network') || msg.includes('failed to fetch')) {
+      return 'Errore di rete durante la comunicazione con Supabase.';
     }
 
-    const role = input.role === 'warehouse' ? 'warehouse' : 'agent';
-    const fullName = String(input.full_name || input.name || '').trim();
-    const email = String(input.email || '').trim().toLowerCase();
-    const id = input.id ? String(input.id).trim() : null;
-    const password = input.password ? String(input.password) : undefined;
-    const isActive = input.is_active !== undefined ? Boolean(input.is_active) : true;
-    const avatarUrl =
-      input.avatar_url !== undefined && input.avatar_url !== null && String(input.avatar_url).trim()
-        ? String(input.avatar_url).trim()
-        : null;
+    return raw || 'Errore durante l’operazione su Supabase.';
+  }
 
-    if (!fullName) {
-      throw new Error('Inserisci nome e cognome del referente.');
+  async function runGuardedAction(btn, fn, loadingLabel) {
+    const originalText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      if (loadingLabel) btn.textContent = loadingLabel;
     }
-    if (!id && !email) {
-      throw new Error('Inserisci un indirizzo email valido.');
-    }
-    if (!id && (!password || password.length < 8)) {
-      throw new Error('Per un nuovo account la password deve contenere almeno 8 caratteri.');
-    }
-    if (id && password && password.length < 8) {
-      throw new Error('La nuova password deve contenere almeno 8 caratteri.');
-    }
-
-    const catalogIds = role === 'agent' && Array.isArray(input.catalog_ids)
-      ? Array.from(new Set(input.catalog_ids.map(v => String(v).trim()).filter(Boolean)))
-      : [];
-
-    const brandIds = role === 'agent' && Array.isArray(input.brand_ids)
-      ? Array.from(new Set(input.brand_ids.map(v => String(v).trim()).filter(Boolean)))
-      : [];
-
-    const sectors = role === 'agent'
-      ? normalizeSectorsPayload(input.sectors || input.perimeter?.sectors || [])
-      : [];
-
-    const body = {
-      id,
-      agency_id: agencyId,
-      full_name: fullName,
-      email,
-      password,
-      role,
-      is_active: isActive,
-      avatar_url: avatarUrl,
-      catalog_ids: catalogIds,
-      brand_ids: brandIds,
-      sectors,
-      perimeter: {
-        catalog_ids: catalogIds,
-        brand_ids: brandIds,
-        sectors
+    try {
+      return await fn();
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        if (loadingLabel && originalText) btn.textContent = originalText;
       }
-    };
-
-    const { data, error } = await sb.functions.invoke('create-staff-user', { body });
-
-    if (error) {
-      throw new Error(formatStaffError(error));
     }
-    if (data && data.error) {
-      throw new Error(data.error);
-    }
-
-    return data;
   }
 
-  /**
-   * Attiva o sospende un account staff ('agent' o 'warehouse').
-   */
-  async function setStaffAccountActive(profileId, isActive) {
-    const sb = resolveSupabaseClient();
-    const agencyId =
-      window.currentAuthContext?.profile?.agency_id ||
-      (typeof window.getCurrentAgency === 'function' ? window.getCurrentAgency()?.id : null);
+  createClientIfAvailable();
 
-    if (!agencyId || !profileId) {
-      throw new Error('Parametri account non validi.');
-    }
-
-    const { data, error } = await sb
-      .from('profiles')
-      .update({ is_active: Boolean(isActive) })
-      .eq('id', profileId)
-      .eq('agency_id', agencyId)
-      .select('*')
-      .single();
-
-    if (error) {
-      throw new Error(formatStaffError(error));
-    }
-
-    return data;
-  }
-
-  /**
-   * Rimuove il perimetro di un agente e cancella (o disattiva se vincolato da RLS/FK) il profilo.
-   */
-  async function removeAgentAccount(agentId) {
-    const sb = resolveSupabaseClient();
-    const agencyId =
-      window.currentAuthContext?.profile?.agency_id ||
-      (typeof window.getCurrentAgency === 'function' ? window.getCurrentAgency()?.id : null);
-
-    if (!agencyId || !agentId) {
-      throw new Error('Parametri agente non validi.');
-    }
-
-    await Promise.all([
-      sb.from('agent_catalogs').delete().eq('agent_id', agentId).eq('agency_id', agencyId),
-      sb.from('agent_brands').delete().eq('agent_id', agentId).eq('agency_id', agencyId),
-      sb.from('agent_sectors').delete().eq('agent_id', agentId).eq('agency_id', agencyId)
-    ]);
-
-    const { error } = await sb
-      .from('profiles')
-      .delete()
-      .eq('id', agentId)
-      .eq('agency_id', agencyId);
-
-    if (error) {
-      await setStaffAccountActive(agentId, false);
-      return { deleted: false, deactivated: true };
-    }
-
-    return { deleted: true, deactivated: false };
-  }
-
-  window.staffAccountsModule = {
-    saveStaffAccountViaEdge,
-    setStaffAccountActive,
-    removeAgentAccount
-  };
-
-  window.saveStaffAccountViaEdge = saveStaffAccountViaEdge;
-  window.invokeCreateStaffUserEdgeFunction = saveStaffAccountViaEdge;
-  window.setStaffAccountActive = setStaffAccountActive;
-  window.removeAgentAccount = removeAgentAccount;
+  window.getSupabaseClient = getSupabaseClient;
+  window.mapSupabaseErrorToItalian = mapSupabaseErrorToItalian;
+  window.translateSupabaseError = mapSupabaseErrorToItalian;
+  window.runGuardedAction = runGuardedAction;
 })();
