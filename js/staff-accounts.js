@@ -1,106 +1,130 @@
 // ============================================================================
-// js/staff-accounts.js
-// Creazione sotto-utenti Auth (Agente / Magazzino) tramite Edge Function
-// Allineato agli ID presenti in index.html
+// MODULO GESTIONE ACCOUNT STAFF (AGENTI & MAGAZZINO) – EDUCALOGO B2B 2026
+// Dipendenze: js/supabase-client.js, js/auth.js, js/backend.js
 // ============================================================================
 (function () {
-  function resolveClient() {
-    if (typeof window.getSupabaseClient === "function") {
-      return window.getSupabaseClient();
+  function resolveSupabaseClient() {
+    if (typeof window.getSupabaseClient === 'function') {
+      const client = window.getSupabaseClient();
+      if (client) return client;
     }
-    if (window.sbClient) return window.sbClient;
-    if (window.supabaseClient) return window.supabaseClient;
-    return null;
+    if (window.sbClient) {
+      return window.sbClient;
+    }
+    throw new Error('Client Supabase non inizializzato.');
   }
 
-  function notify(msg, isError = false) {
-    if (typeof window.showToast === "function") {
-      window.showToast(msg);
+  function formatStaffError(err) {
+    if (!err) return 'Errore sconosciuto durante la gestione dell’account staff.';
+    if (typeof window.mapSupabaseErrorToItalian === 'function') {
+      return window.mapSupabaseErrorToItalian(err);
     }
-    if (isError) {
-      console.error("[StaffAccounts]", msg);
-    } else {
-      console.log("[StaffAccounts]", msg);
-    }
+    return err.message || String(err);
   }
 
-  function resolveActiveAgencyId() {
-    return (
-      window.currentAuthContext?.profile?.agency_id ||
-      window.agencyWorkspaceState?.agency?.id ||
-      (typeof window.getCurrentAgency === "function" ? window.getCurrentAgency()?.id : null) ||
-      null
-    );
-  }
+  function normalizeSectorsPayload(rawSectors = []) {
+    if (!Array.isArray(rawSectors)) return [];
+    const seen = new Set();
+    const result = [];
 
-  async function extractEdgeFunctionErrorMessage(error) {
-    let detail = error?.message || "Errore durante la chiamata alla Edge Function create-staff-user.";
-    try {
-      if (error?.context && typeof error.context.json === "function") {
-        const errBody = await error.context.json();
-        if (errBody && errBody.error) {
-          detail = errBody.error;
-        }
-      } else if (error?.context && typeof error.context.text === "function") {
-        const rawText = await error.context.text();
-        if (rawText) {
-          try {
-            const parsed = JSON.parse(rawText);
-            if (parsed && parsed.error) detail = parsed.error;
-            else detail = rawText;
-          } catch (_) {
-            detail = rawText;
-          }
-        }
-      }
-    } catch (_) {}
+    rawSectors.forEach(item => {
+      if (!item || typeof item !== 'object') return;
+      const sectorKey = String(item.sector_key || '').trim();
+      if (!sectorKey) return;
+      const categoryKey = String(item.category_key || '').trim();
+      const zone = item.zone !== undefined && item.zone !== null && String(item.zone).trim()
+        ? String(item.zone).trim()
+        : null;
 
-    if (error?.context?.status) {
-      return `${detail} (HTTP ${error.context.status})`;
-    }
-    return detail;
-  }
+      const dedupKey = `${sectorKey.toLowerCase()}::${categoryKey.toLowerCase()}`;
+      if (seen.has(dedupKey)) return;
+      seen.add(dedupKey);
 
-  async function invokeCreateStaffUser({ full_name, email, password, role, agency_id }) {
-    const sb = resolveClient();
-    if (!sb || !sb.functions) {
-      throw new Error("Client Supabase o Functions non disponibile.");
-    }
-
-    const { data: sessionData, error: sessionErr } = await sb.auth.getSession();
-    if (sessionErr || !sessionData?.session?.access_token) {
-      throw new Error("Sessione utente non attiva o scaduta. Effettua nuovamente il login.");
-    }
-
-    const cleanName = String(full_name || "").trim();
-    const cleanEmail = String(email || "").trim().toLowerCase();
-    const cleanPassword = String(password || "");
-    const cleanRole = String(role || "").trim();
-    const targetAgencyId = agency_id || resolveActiveAgencyId();
-
-    if (!cleanName || !cleanEmail || !cleanPassword || !cleanRole) {
-      throw new Error("Compila tutti i campi obbligatori.");
-    }
-    if (cleanPassword.length < 6) {
-      throw new Error("La password deve contenere almeno 6 caratteri.");
-    }
-    if (!targetAgencyId) {
-      throw new Error("Nessuna agenzia attiva trovata per associare il sotto-utente.");
-    }
-
-    const { data, error } = await sb.functions.invoke("create-staff-user", {
-      body: {
-        full_name: cleanName,
-        email: cleanEmail,
-        password: cleanPassword,
-        role: cleanRole,
-        agency_id: targetAgencyId
-      }
+      result.push({
+        sector_key: sectorKey,
+        category_key: categoryKey,
+        zone
+      });
     });
 
+    return result;
+  }
+
+  /**
+   * Crea o aggiorna un utente staff ('agent' o 'warehouse') tramite Edge Function
+   * `create-staff-user`, sincronizzando profilo e perimetro RLS dell'agente.
+   */
+  async function saveStaffAccountViaEdge(input = {}) {
+    const sb = resolveSupabaseClient();
+
+    const agencyId =
+      input.agency_id ||
+      window.currentAuthContext?.profile?.agency_id ||
+      (typeof window.getCurrentAgency === 'function' ? window.getCurrentAgency()?.id : null);
+
+    if (!agencyId) {
+      throw new Error('Nessuna agenzia attiva associata alla sessione.');
+    }
+
+    const role = input.role === 'warehouse' ? 'warehouse' : 'agent';
+    const fullName = String(input.full_name || input.name || '').trim();
+    const email = String(input.email || '').trim().toLowerCase();
+    const id = input.id ? String(input.id).trim() : null;
+    const password = input.password ? String(input.password) : undefined;
+    const isActive = input.is_active !== undefined ? Boolean(input.is_active) : true;
+    const avatarUrl =
+      input.avatar_url !== undefined && input.avatar_url !== null && String(input.avatar_url).trim()
+        ? String(input.avatar_url).trim()
+        : null;
+
+    if (!fullName) {
+      throw new Error('Inserisci nome e cognome del referente.');
+    }
+    if (!id && !email) {
+      throw new Error('Inserisci un indirizzo email valido.');
+    }
+    if (!id && (!password || password.length < 8)) {
+      throw new Error('Per un nuovo account la password deve contenere almeno 8 caratteri.');
+    }
+    if (id && password && password.length < 8) {
+      throw new Error('La nuova password deve contenere almeno 8 caratteri.');
+    }
+
+    const catalogIds = role === 'agent' && Array.isArray(input.catalog_ids)
+      ? Array.from(new Set(input.catalog_ids.map(v => String(v).trim()).filter(Boolean)))
+      : [];
+
+    const brandIds = role === 'agent' && Array.isArray(input.brand_ids)
+      ? Array.from(new Set(input.brand_ids.map(v => String(v).trim()).filter(Boolean)))
+      : [];
+
+    const sectors = role === 'agent'
+      ? normalizeSectorsPayload(input.sectors || input.perimeter?.sectors || [])
+      : [];
+
+    const body = {
+      id,
+      agency_id: agencyId,
+      full_name: fullName,
+      email,
+      password,
+      role,
+      is_active: isActive,
+      avatar_url: avatarUrl,
+      catalog_ids: catalogIds,
+      brand_ids: brandIds,
+      sectors,
+      perimeter: {
+        catalog_ids: catalogIds,
+        brand_ids: brandIds,
+        sectors
+      }
+    };
+
+    const { data, error } = await sb.functions.invoke('create-staff-user', { body });
+
     if (error) {
-      const detailedMsg = await extractEdgeFunctionErrorMessage(error);
-      throw new Error(detailedMsg);
+      throw new Error(formatStaffError(error));
     }
     if (data && data.error) {
       throw new Error(data.error);
@@ -109,112 +133,75 @@
     return data;
   }
 
-  // Allineato al form Magazzino in index.html:
-  // wh-fullname, wh-email, wh-password, wh-password-confirm
-  async function handleSaveWarehouseAccount(e) {
-    if (e && typeof e.preventDefault === "function") e.preventDefault();
+  /**
+   * Attiva o sospende un account staff ('agent' o 'warehouse').
+   */
+  async function setStaffAccountActive(profileId, isActive) {
+    const sb = resolveSupabaseClient();
+    const agencyId =
+      window.currentAuthContext?.profile?.agency_id ||
+      (typeof window.getCurrentAgency === 'function' ? window.getCurrentAgency()?.id : null);
 
-    const fullNameEl = document.getElementById("wh-fullname");
-    const emailEl = document.getElementById("wh-email");
-    const pwdEl = document.getElementById("wh-password");
-    const pwdConfirmEl = document.getElementById("wh-password-confirm");
-    const submitBtn = e?.target?.querySelector?.('button[type="submit"]') || null;
-
-    const full_name = fullNameEl ? fullNameEl.value.trim() : "";
-    const email = emailEl ? emailEl.value.trim().toLowerCase() : "";
-    const password = pwdEl ? pwdEl.value : "";
-    const passwordConfirm = pwdConfirmEl ? pwdConfirmEl.value : "";
-
-    if (password !== passwordConfirm) {
-      notify("Le password del magazzino non coincidono.", true);
-      return;
+    if (!agencyId || !profileId) {
+      throw new Error('Parametri account non validi.');
     }
 
-    const runFn = async () => {
-      try {
-        await invokeCreateStaffUser({
-          full_name,
-          email,
-          password,
-          role: "warehouse",
-          agency_id: resolveActiveAgencyId()
-        });
+    const { data, error } = await sb
+      .from('profiles')
+      .update({ is_active: Boolean(isActive) })
+      .eq('id', profileId)
+      .eq('agency_id', agencyId)
+      .select('*')
+      .single();
 
-        if (typeof window.syncWorkspaceIntoAppState === "function") {
-          await window.syncWorkspaceIntoAppState();
-        }
-        if (typeof window.renderBackendSettings === "function") {
-          window.renderBackendSettings();
-        }
-        if (pwdEl) pwdEl.value = "";
-        if (pwdConfirmEl) pwdConfirmEl.value = "";
-        notify(`Account Magazzino creato/aggiornato: ${email}`);
-      } catch (err) {
-        notify(`Errore Magazzino: ${err.message || err}`, true);
-      }
-    };
-
-    if (typeof window.runGuardedAction === "function") {
-      await window.runGuardedAction(submitBtn, runFn, "Salvataggio...");
-    } else {
-      await runFn();
+    if (error) {
+      throw new Error(formatStaffError(error));
     }
+
+    return data;
   }
 
-  // Allineato al modale #modal-be-agent in index.html:
-  // be-agent-id, be-agent-name, be-agent-password, be-agent-email
-  async function handleSaveBackendAgent(e) {
-    if (e && typeof e.preventDefault === "function") e.preventDefault();
+  /**
+   * Rimuove il perimetro di un agente e cancella (o disattiva se vincolato da RLS/FK) il profilo.
+   */
+  async function removeAgentAccount(agentId) {
+    const sb = resolveSupabaseClient();
+    const agencyId =
+      window.currentAuthContext?.profile?.agency_id ||
+      (typeof window.getCurrentAgency === 'function' ? window.getCurrentAgency()?.id : null);
 
-    const idEl = document.getElementById("be-agent-id");
-    const nameEl = document.getElementById("be-agent-name");
-    const pwdEl = document.getElementById("be-agent-password");
-    const emailEl = document.getElementById("be-agent-email");
-    const submitBtn = e?.target?.querySelector?.('button[type="submit"]') || null;
-
-    const existingId = idEl ? idEl.value.trim() : "";
-    const full_name = nameEl ? nameEl.value.trim() : "";
-    const password = pwdEl ? pwdEl.value : "";
-    const email = emailEl ? emailEl.value.trim().toLowerCase() : "";
-
-    const runFn = async () => {
-      try {
-        if (existingId && typeof window.updateTeamMemberProfile === "function") {
-          await window.updateTeamMemberProfile(existingId, { full_name });
-        } else {
-          await invokeCreateStaffUser({
-            full_name,
-            email,
-            password,
-            role: "agent",
-            agency_id: resolveActiveAgencyId()
-          });
-        }
-
-        if (typeof window.syncWorkspaceIntoAppState === "function") {
-          await window.syncWorkspaceIntoAppState();
-        }
-        if (typeof window.closeModal === "function") {
-          window.closeModal("modal-be-agent");
-        }
-        if (typeof window.renderBackendAgentsTab === "function") {
-          window.renderBackendAgentsTab();
-        }
-        notify(existingId ? "Profilo agente aggiornato." : `Agente creato: ${email}`);
-      } catch (err) {
-        notify(`Errore Agente: ${err.message || err}`, true);
-      }
-    };
-
-    if (typeof window.runGuardedAction === "function") {
-      await window.runGuardedAction(submitBtn, runFn, "Salvataggio...");
-    } else {
-      await runFn();
+    if (!agencyId || !agentId) {
+      throw new Error('Parametri agente non validi.');
     }
+
+    await Promise.all([
+      sb.from('agent_catalogs').delete().eq('agent_id', agentId).eq('agency_id', agencyId),
+      sb.from('agent_brands').delete().eq('agent_id', agentId).eq('agency_id', agencyId),
+      sb.from('agent_sectors').delete().eq('agent_id', agentId).eq('agency_id', agencyId)
+    ]);
+
+    const { error } = await sb
+      .from('profiles')
+      .delete()
+      .eq('id', agentId)
+      .eq('agency_id', agencyId);
+
+    if (error) {
+      await setStaffAccountActive(agentId, false);
+      return { deleted: false, deactivated: true };
+    }
+
+    return { deleted: true, deactivated: false };
   }
 
-  // Sovrascrive gli handler usati dai form in index.html
-  window.saveWarehouseAccount = handleSaveWarehouseAccount;
-  window.saveBackendAgent = handleSaveBackendAgent;
-  window.invokeCreateStaffUser = invokeCreateStaffUser;
+  window.staffAccountsModule = {
+    saveStaffAccountViaEdge,
+    setStaffAccountActive,
+    removeAgentAccount
+  };
+
+  window.saveStaffAccountViaEdge = saveStaffAccountViaEdge;
+  window.invokeCreateStaffUserEdgeFunction = saveStaffAccountViaEdge;
+  window.setStaffAccountActive = setStaffAccountActive;
+  window.removeAgentAccount = removeAgentAccount;
 })();
