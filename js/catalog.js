@@ -10,18 +10,18 @@ window.publicCatalogState = {
   agent: null
 };
 
-let isAdminCatalogPreview = false;
-let isPublicShareMode = false;
-let publicShareAgentId = null;
-let catalogSelectedSector = 'Tutti';
-let catalogSelectedType = 'Tutte';
-let catalogSelectedBrand = 'Tutti';
-let activeDetailProductId = null;
-let activeDetailSlideIdx = 0;
-let pendingOrderPhotoDataUrl = '';
+var isAdminCatalogPreview = false;
+var isPublicShareMode = false;
+var publicShareAgentId = null;
+var catalogSelectedSector = 'Tutti';
+var catalogSelectedType = 'Tutte';
+var catalogSelectedBrand = 'Tutti';
+var activeDetailProductId = null;
+var activeDetailSlideIdx = 0;
+var pendingOrderPhotoDataUrl = '';
 
 function getCatalogRouteParamsFromUrl() {
-  const params = new URLSearchParams(window.location.search);
+  var params = new URLSearchParams(window.location.search);
   return {
     catalogParam: params.get('catalog') || params.get('c') || null,
     slugParam: params.get('slug') || null,
@@ -36,7 +36,7 @@ function isUuid(val) {
 }
 
 function escapeHtmlAttr(val) {
-  return String(val ?? '')
+  return String(val == null ? '' : val)
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
@@ -44,42 +44,43 @@ function escapeHtmlAttr(val) {
 }
 
 function escapeHtmlText(val) {
-  return String(val ?? '')
+  return String(val == null ? '' : val)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 }
 
-async function loadPublicCatalogShareRpc({ agencyId = null, catalogId = null, agentId = null, slug = null }) {
+async function loadPublicCatalogShareRpc(opts) {
+  var params = opts || {};
   if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
 
-  let resolvedCatalogId = catalogId && isUuid(catalogId) ? catalogId.trim() : null;
-  let resolvedSlug = slug ? String(slug).trim() : null;
-  if (!resolvedSlug && catalogId && !isUuid(catalogId)) {
-    resolvedSlug = String(catalogId).trim();
+  var resolvedCatalogId = params.catalogId && isUuid(params.catalogId) ? String(params.catalogId).trim() : null;
+  var resolvedSlug = params.slug ? String(params.slug).trim() : null;
+  if (!resolvedSlug && params.catalogId && !isUuid(params.catalogId)) {
+    resolvedSlug = String(params.catalogId).trim();
   }
-  const resolvedAgencyId = agencyId && isUuid(agencyId) ? agencyId.trim() : null;
-  const resolvedAgentId = agentId && isUuid(agentId) ? agentId.trim() : null;
+  var resolvedAgencyId = params.agencyId && isUuid(params.agencyId) ? String(params.agencyId).trim() : null;
+  var resolvedAgentId = params.agentId && isUuid(params.agentId) ? String(params.agentId).trim() : null;
 
-  const { data, error } = await window.sbClient.rpc('get_public_catalog_share', {
+  var res = await window.sbClient.rpc('get_public_catalog_share', {
     p_agency_id: resolvedAgencyId,
     p_catalog_id: resolvedCatalogId,
     p_agent_id: resolvedAgentId,
     p_slug: resolvedSlug
   });
 
-  if (error) {
-    throw new Error(mapSupabaseErrorToItalian(error));
+  if (res.error) {
+    throw new Error(mapSupabaseErrorToItalian(res.error));
   }
-  if (!data) {
+  if (!res.data) {
     return null;
   }
 
   window.publicCatalogState = {
-    agency: data.agency || null,
-    catalog: data.catalog || null,
-    products: Array.isArray(data.products) ? data.products : [],
-    agent: data.agent || null
+    agency: res.data.agency || null,
+    catalog: res.data.catalog || null,
+    products: Array.isArray(res.data.products) ? res.data.products : [],
+    agent: res.data.agent || null
   };
 
   return window.publicCatalogState;
@@ -87,36 +88,29 @@ async function loadPublicCatalogShareRpc({ agencyId = null, catalogId = null, ag
 
 async function loadPublicProductByRpc(productId) {
   if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
-  const cleanId = String(productId || '').trim();
+  var cleanId = String(productId || '').trim();
   if (!isUuid(cleanId)) {
     throw new Error('Identificativo prodotto non valido.');
   }
 
-  const { data, error } = await window.sbClient.rpc('get_public_product', {
+  var res = await window.sbClient.rpc('get_public_product', {
     p_product_id: cleanId
   });
 
-  if (error) {
-    throw new Error(mapSupabaseErrorToItalian(error));
+  if (res.error) {
+    throw new Error(mapSupabaseErrorToItalian(res.error));
   }
-  return data || null;
+  return res.data || null;
 }
 
-async function submitProductCopyOrder({
-  agencyId,
-  productId,
-  quantity,
-  customerName,
-  customerContact = '',
-  notes = '',
-  agentId = null
-}) {
+async function submitProductCopyOrder(orderParams) {
+  var p = orderParams || {};
   if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
 
-  const cleanQty = Number(quantity || 0);
-  const cleanCustomer = String(customerName || '').trim();
+  var cleanQty = Number(p.quantity || 0);
+  var cleanCustomer = String(p.customerName || '').trim();
 
-  if (!agencyId || !productId) {
+  if (!p.agencyId || !p.productId) {
     throw new Error('Dati del prodotto o dell’agenzia non validi.');
   }
   if (!Number.isFinite(cleanQty) || cleanQty < 1) {
@@ -126,76 +120,84 @@ async function submitProductCopyOrder({
     throw new Error('Inserisci il nominativo o riferimento per la richiesta.');
   }
 
-  const authUser = window.currentAuthContext?.user || null;
-  const authProfile = window.currentAuthContext?.profile || null;
-  const resolvedAgentId = authProfile?.role === 'agent'
+  var authUser = (window.currentAuthContext && window.currentAuthContext.user) ? window.currentAuthContext.user : null;
+  var authProfile = (window.currentAuthContext && window.currentAuthContext.profile) ? window.currentAuthContext.profile : null;
+  var resolvedAgentId = (authProfile && authProfile.role === 'agent')
     ? authUser.id
-    : (agentId && isUuid(agentId) ? agentId.trim() : (publicShareAgentId && isUuid(publicShareAgentId) ? publicShareAgentId.trim() : null));
+    : ((p.agentId && isUuid(p.agentId)) ? String(p.agentId).trim() : ((publicShareAgentId && isUuid(publicShareAgentId)) ? String(publicShareAgentId).trim() : null));
 
   if (isPublicShareMode && !authUser) {
-    const { data: reqId, error: rpcErr } = await window.sbClient.rpc('submit_public_copy_request', {
-      p_product_id: productId,
+    var rpcRes = await window.sbClient.rpc('submit_public_copy_request', {
+      p_product_id: p.productId,
       p_quantity: Math.floor(cleanQty),
       p_customer_name: cleanCustomer,
-      p_customer_contact: String(customerContact || '').trim() || '',
-      p_notes: String(notes || '').trim() || null,
+      p_customer_contact: String(p.customerContact || '').trim() || '',
+      p_notes: String(p.notes || '').trim() || null,
       p_agent_id: resolvedAgentId
     });
 
-    if (rpcErr) {
-      throw new Error(mapSupabaseErrorToItalian(rpcErr));
+    if (rpcRes.error) {
+      throw new Error(mapSupabaseErrorToItalian(rpcRes.error));
     }
-    return { id: reqId, public_copy_request: true };
+    return { id: rpcRes.data, public_copy_request: true };
   }
 
-  const payload = {
-    agency_id: agencyId,
-    product_id: productId,
+  var payload = {
+    agency_id: p.agencyId,
+    product_id: p.productId,
     agent_id: resolvedAgentId,
     quantity: Math.floor(cleanQty),
     customer_name: cleanCustomer,
-    customer_contact: String(customerContact || '').trim() || null,
-    notes: String(notes || '').trim() || null,
+    customer_contact: String(p.customerContact || '').trim() || null,
+    notes: String(p.notes || '').trim() || null,
     status: 'new'
   };
 
-  const { data, error } = await window.sbClient
+  var insRes = await window.sbClient
     .from('orders')
     .insert(payload)
     .select('*')
     .single();
 
-  if (error) {
-    throw new Error(mapSupabaseErrorToItalian(error));
+  if (insRes.error) {
+    throw new Error(mapSupabaseErrorToItalian(insRes.error));
   }
 
-  return data;
+  return insRes.data;
 }
 
-function openPublicWelcomeScreen({ agencyName, catalogName, agent }) {
-  document.documentElement.classList.remove('is-public-share-boot');
-  document.getElementById('view-auth')?.classList.add('hidden');
-  document.getElementById('view-backend')?.classList.add('hidden');
-  document.getElementById('view-catalog')?.classList.add('hidden');
+function openPublicWelcomeScreen(info) {
+  var data = info || {};
+  var agencyName = data.agencyName;
+  var catalogName = data.catalogName;
+  var agent = data.agent;
 
-  const welcome = document.getElementById('view-public-welcome');
+  document.documentElement.classList.remove('is-public-share-boot');
+  var authEl = document.getElementById('view-auth');
+  var beEl = document.getElementById('view-backend');
+  var catElView = document.getElementById('view-catalog');
+  if (authEl) authEl.classList.add('hidden');
+  if (beEl) beEl.classList.add('hidden');
+  if (catElView) catElView.classList.add('hidden');
+
+  var welcome = document.getElementById('view-public-welcome');
   if (!welcome) {
     openCatalogScreen();
     return;
   }
 
-  const displayAgentName = agent?.full_name || agent?.name || agencyName || 'Referente Catalogo';
-  const initials = displayAgentName
+  var displayAgentName = (agent && (agent.full_name || agent.name)) || agencyName || 'Referente Catalogo';
+  var initials = displayAgentName
     .split(' ')
     .filter(Boolean)
-    .map(s => s[0])
+    .map(function (s) { return s[0]; })
     .slice(0, 2)
     .join('')
     .toUpperCase() || 'EC';
-  const avatarUrl = agent?.avatar_url || '';
+  var avatarUrl = (agent && agent.avatar_url) ? agent.avatar_url : '';
 
-  const avatarImg = document.getElementById('pub-welcome-avatar-img');
-  const avatarInit = document.getElementById('pub-welcome-avatar-initials');
+  var avatarImg = document.getElementById('pub-welcome-avatar-img');
+  var avatarInit = document.getElementById('pub-welcome-avatar-initials');
   if (avatarImg && avatarInit) {
     if (avatarUrl) {
       avatarImg.src = avatarUrl;
@@ -209,101 +211,110 @@ function openPublicWelcomeScreen({ agencyName, catalogName, agent }) {
     }
   }
 
-  const nameEl = document.getElementById('pub-welcome-agent-name');
-  const agencyEl = document.getElementById('pub-welcome-agency-name');
-  const catEl = document.getElementById('pub-welcome-catalog-name');
+  var nameEl = document.getElementById('pub-welcome-agent-name');
+  var agencyEl = document.getElementById('pub-welcome-agency-name');
+  var catEl = document.getElementById('pub-welcome-catalog-name');
 
   if (nameEl) nameEl.textContent = agent ? (agent.full_name || agent.name || 'Agente') : (agencyName || 'Catalogo Condiviso');
   if (agencyEl) agencyEl.textContent = agencyName || '';
   if (catEl) catEl.textContent = catalogName || 'Catalogo Editoriale';
 
   welcome.classList.remove('hidden');
-  if (window.lucide?.createIcons) window.lucide.createIcons();
+  if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
 }
 
 function enterCatalogFromWelcome() {
-  document.getElementById('view-public-welcome')?.classList.add('hidden');
+  var welcome = document.getElementById('view-public-welcome');
+  if (welcome) welcome.classList.add('hidden');
   openCatalogScreen();
   if (isPublicShareMode) {
-    document.getElementById('cat-logout-btn')?.classList.add('hidden');
-    document.getElementById('cat-admin-preview-bar')?.classList.add('hidden');
+    var logoutBtn = document.getElementById('cat-logout-btn');
+    var prevBar = document.getElementById('cat-admin-preview-bar');
+    if (logoutBtn) logoutBtn.classList.add('hidden');
+    if (prevBar) prevBar.classList.add('hidden');
   }
 }
 
 function getActiveCatalogAgent() {
-  const ag = getCurrentAgency();
+  var ag = getCurrentAgency();
   if (appState.session && appState.session.role === 'agent') {
-    return ag.agents.find(a => a.id === appState.session.agentId) || null;
+    return (ag.agents || []).find(function (a) { return a.id === appState.session.agentId; }) || null;
   }
-  if (window.publicCatalogState?.agent) {
+  if (window.publicCatalogState && window.publicCatalogState.agent) {
     return window.publicCatalogState.agent;
   }
   return null;
 }
 
 function getEffectivePerimeterAgent() {
-  const ag = getCurrentAgency();
+  var ag = getCurrentAgency();
   if (appState.session && appState.session.role === 'agent') {
-    return ag.agents.find(a => a.id === appState.session.agentId) || null;
+    return (ag.agents || []).find(function (a) { return a.id === appState.session.agentId; }) || null;
   }
-  if (isPublicShareMode && window.publicCatalogState?.agent) {
-    const pubAg = window.publicCatalogState.agent;
-    const perim = pubAg.perimeter || {};
-    const rawSectors = Array.isArray(pubAg.sectors)
+  if (isPublicShareMode && window.publicCatalogState && window.publicCatalogState.agent) {
+    var pubAg = window.publicCatalogState.agent;
+    var perim = pubAg.perimeter || {};
+    var rawSectors = Array.isArray(pubAg.sectors)
       ? pubAg.sectors
       : (Array.isArray(perim.sectors) ? perim.sectors : []);
 
-    return {
-      ...pubAg,
+    var derivedCategories = rawSectors
+      .map(function (s) { return s.sector_key; })
+      .filter(function (v) { return v && v !== '*'; });
+    var derivedCategoryKeys = rawSectors
+      .map(function (s) { return s.category_key; })
+      .filter(Boolean);
+
+    return Object.assign({}, pubAg, {
       assignedBrandIds: pubAg.assignedBrandIds || pubAg.brand_ids || perim.brand_ids || [],
       brands: pubAg.brands || perim.brands || [],
-      categories: pubAg.categories || Array.from(new Set(rawSectors.map(s => s.sector_key).filter(v => v && v !== '*'))),
-      categoryKeys: pubAg.categoryKeys || Array.from(new Set(rawSectors.map(s => s.category_key).filter(Boolean)))
-    };
+      categories: pubAg.categories || Array.from(new Set(derivedCategories)),
+      categoryKeys: pubAg.categoryKeys || Array.from(new Set(derivedCategoryKeys))
+    });
   }
   return null;
 }
 
 function getScopedCatalogsForCurrentUser(ag) {
-  const allCats = ag.catalogs || [];
-  if (appState.session?.role !== 'agent') return allCats;
+  var allCats = (ag && ag.catalogs) ? ag.catalogs : [];
+  if (!appState.session || appState.session.role !== 'agent') return allCats;
 
-  const agent = getActiveCatalogAgent();
-  const assignedIds = agent?.assignedCatalogIds || [];
+  var agent = getActiveCatalogAgent();
+  var assignedIds = (agent && agent.assignedCatalogIds) ? agent.assignedCatalogIds : [];
   if (!assignedIds.length) {
     return [];
   }
-  const allowedSet = new Set(assignedIds);
-  return allCats.filter(c => allowedSet.has(c.id));
+  var allowedSet = new Set(assignedIds);
+  return allCats.filter(function (c) { return allowedSet.has(c.id); });
 }
 
 function getScopedProductsForCurrentUser(ag, cat) {
   if (!cat) return [];
-  const rawProds = cat.products || [];
-  const agent = getEffectivePerimeterAgent();
+  var rawProds = cat.products || [];
+  var agent = getEffectivePerimeterAgent();
   if (!agent) return rawProds;
 
-  const brandIdSet = new Set((agent.assignedBrandIds || []).map(id => String(id).trim()).filter(Boolean));
-  const brandNameSet = new Set((agent.brands || []).map(b => String(b).trim().toLowerCase()).filter(Boolean));
-  const sectorSet = new Set((agent.categories || []).map(s => String(s).trim().toLowerCase()).filter(v => v && v !== '*'));
-  const typeSet = new Set((agent.categoryKeys || []).map(k => String(k).trim().toLowerCase()).filter(Boolean));
+  var brandIdSet = new Set((agent.assignedBrandIds || []).map(function (id) { return String(id).trim(); }).filter(Boolean));
+  var brandNameSet = new Set((agent.brands || []).map(function (b) { return String(b).trim().toLowerCase(); }).filter(Boolean));
+  var sectorSet = new Set((agent.categories || []).map(function (s) { return String(s).trim().toLowerCase(); }).filter(function (v) { return v && v !== '*'; }));
+  var typeSet = new Set((agent.categoryKeys || []).map(function (k) { return String(k).trim().toLowerCase(); }).filter(Boolean));
 
-  const hasBrandRule = brandIdSet.size > 0 || brandNameSet.size > 0;
-  const hasSectorRule = sectorSet.size > 0;
-  const hasTypeRule = typeSet.size > 0;
+  var hasBrandRule = brandIdSet.size > 0 || brandNameSet.size > 0;
+  var hasSectorRule = sectorSet.size > 0;
+  var hasTypeRule = typeSet.size > 0;
 
   if (!hasBrandRule && !hasSectorRule && !hasTypeRule) {
     return rawProds;
   }
 
-  return rawProds.filter(p => {
-    const prodBrandId = p.brandId ? String(p.brandId).trim() : '';
-    const prodBrandName = String(p.brand || '').trim().toLowerCase();
-    const prodSector = String(p.sectorCategory || '').trim().toLowerCase();
-    const prodType = String(p.productType || '').trim().toLowerCase();
+  return rawProds.filter(function (p) {
+    var prodBrandId = p.brandId ? String(p.brandId).trim() : '';
+    var prodBrandName = String(p.brand || '').trim().toLowerCase();
+    var prodSector = String(p.sectorCategory || '').trim().toLowerCase();
+    var prodType = String(p.productType || '').trim().toLowerCase();
 
     if (hasBrandRule) {
-      const okBrand =
+      var okBrand =
         (prodBrandId && brandIdSet.has(prodBrandId)) ||
         (prodBrandName && brandNameSet.has(prodBrandName));
       if (!okBrand) return false;
@@ -338,90 +349,4 @@ function returnToBackendFromPreview() {
 }
 
 function openCatalogScreen() {
-  const ag = getCurrentAgency();
-  const isAgent = appState.session?.role === 'agent';
-  const visibleCatalogs = getScopedCatalogsForCurrentUser(ag);
-
-  if (isAgent) {
-    if (visibleCatalogs.length && !visibleCatalogs.some(c => c.id === ag.activeCatalogId)) {
-      ag.activeCatalogId = visibleCatalogs[0].id;
-    } else if (!visibleCatalogs.length) {
-      ag.activeCatalogId = null;
-    }
-  }
-
-  document.getElementById('view-auth')?.classList.add('hidden');
-  document.getElementById('view-backend')?.classList.add('hidden');
-  document.getElementById('view-public-welcome')?.classList.add('hidden');
-  document.getElementById('view-catalog')?.classList.remove('hidden');
-
-  const previewBar = document.getElementById('cat-admin-preview-bar');
-  previewBar?.classList.toggle('hidden', !isAdminCatalogPreview || isPublicShareMode || isAgent);
-  const prevName = document.getElementById('cat-preview-agency-name');
-  if (prevName) prevName.textContent = ag.name;
-
-  const switcher = document.getElementById('cat-catalog-switcher');
-  if (switcher) {
-    switcher.innerHTML = visibleCatalogs
-      .map(c => '<option value="' + escapeHtmlAttr(c.id) + '" ' + (c.id === ag.activeCatalogId ? 'selected' : '') + '>' + escapeHtmlText(c.name) + '</option>')
-      .join('');
-    switcher.classList.toggle('hidden', visibleCatalogs.length <= 1);
-  }
-
-  const activeAgent = getActiveCatalogAgent();
-  document.getElementById('cat-header-title').textContent = ag.name;
-  document.getElementById('cat-header-subtitle').textContent = activeAgent
-    ? 'Catalogo • Agente: ' + (activeAgent.full_name || activeAgent.name)
-    : 'Catalogo';
-
-  const logoutBtn = document.getElementById('cat-logout-btn');
-  if (logoutBtn) logoutBtn.classList.toggle('hidden', isPublicShareMode || !appState.session);
-
-  populateCatalogFilters();
-  renderCatalogProducts();
-  updateAgentBanner();
-  if (window.lucide?.createIcons) window.lucide.createIcons();
-}
-
-function switchCatalogViewActiveCatalog(catId) {
-  const ag = getCurrentAgency();
-  ag.activeCatalogId = catId;
-  catalogSelectedSector = 'Tutti';
-  catalogSelectedType = 'Tutte';
-  catalogSelectedBrand = 'Tutti';
-  populateCatalogFilters();
-  renderCatalogProducts();
-}
-
-function bindPillGroupClicks(containerId, onSelect) {
-  const container = document.getElementById(containerId);
-  if (!container) return;
-  container.onclick = function (evt) {
-    const btn = evt.target.closest('button[data-pill-value]');
-    if (!btn) return;
-    onSelect(btn.getAttribute('data-pill-value') || '');
-  };
-}
-
-function populateCatalogFilters() {
-  const ag = getCurrentAgency();
-  const cat = getActiveCatalog(ag);
-  const products = getScopedProductsForCurrentUser(ag, cat);
-  const agent = getEffectivePerimeterAgent();
-
-  let allowedSectors = [...new Set(products.map(p => p.sectorCategory).filter(Boolean))];
-  let allowedTypes = [...new Set(products.map(p => p.productType).filter(Boolean))];
-  let allowedBrands = [...new Set(products.map(p => p.brand).filter(Boolean))];
-
-  if (agent) {
-    const agentSectors = (agent.categories || []).filter(v => v && v !== '*');
-    const agentTypes = (agent.categoryKeys || []).filter(Boolean);
-    const agentBrands = (agent.brands || []).filter(Boolean);
-
-    if (agentSectors.length) {
-      const secSet = new Set(agentSectors.map(s => s.trim().toLowerCase()));
-      allowedSectors = allowedSectors.filter(s => secSet.has(s.trim().toLowerCase()));
-    }
-    if (agentTypes.length) {
-      const typeSet = new Set(agentTypes.map(t => t.trim().toLowerCase()));
-      allowedTypes = allowedTypes.filter(t => typeSet.has(t
+  var ag =
