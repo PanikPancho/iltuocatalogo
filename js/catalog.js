@@ -349,29 +349,60 @@ function switchCatalogViewActiveCatalog(catId) {
   renderCatalogProducts();
 }
 
-function populateCatalogFilters() {
+ffunction populateCatalogFilters() {
   const ag = getCurrentAgency();
   const cat = getActiveCatalog(ag);
   const products = getScopedProductsForCurrentUser(ag, cat);
+  const isAgent = appState.session?.role === 'agent';
+  const agent = isAgent ? getActiveCatalogAgent() : null;
 
-  const sectors = ['Tutti', ...new Set(products.map(p => p.sectorCategory).filter(Boolean))];
-  const types = ['Tutte', ...new Set(products.map(p => p.productType).filter(Boolean))];
-  const brands = ['Tutti', ...new Set(products.map(p => p.brand).filter(Boolean))];
+  let allowedSectors = [...new Set(products.map(p => p.sectorCategory).filter(Boolean))];
+  let allowedTypes = [...new Set(products.map(p => p.productType).filter(Boolean))];
+  let allowedBrands = [...new Set(products.map(p => p.brand).filter(Boolean))];
 
-  if (!sectors.includes(catalogSelectedSector)) catalogSelectedSector = 'Tutti';
-  if (!types.includes(catalogSelectedType)) catalogSelectedType = 'Tutte';
-  if (!brands.includes(catalogSelectedBrand)) catalogSelectedBrand = 'Tutti';
+  if (isAgent && agent) {
+    const agentSectors = (agent.categories || []).filter(v => v && v !== '*');
+    const agentTypes = (agent.categoryKeys || []).filter(Boolean);
+    const agentBrands = (agent.brands || []).filter(Boolean);
+
+    if (agentSectors.length) {
+      const secSet = new Set(agentSectors.map(s => s.toLowerCase()));
+      allowedSectors = allowedSectors.filter(s => secSet.has(s.toLowerCase()));
+    }
+    if (agentTypes.length) {
+      const typeSet = new Set(agentTypes.map(t => t.toLowerCase()));
+      allowedTypes = allowedTypes.filter(t => typeSet.has(t.toLowerCase()));
+    }
+    if (agentBrands.length) {
+      const brandSet = new Set(agentBrands.map(b => b.toLowerCase()));
+      allowedBrands = allowedBrands.filter(b => brandSet.has(b.toLowerCase()));
+    }
+  }
+
+  const sectors = allowedSectors.length > 1 ? ['Tutti', ...allowedSectors] : allowedSectors;
+  const types = allowedTypes.length > 1 ? ['Tutte', ...allowedTypes] : allowedTypes;
+  const brands = allowedBrands.length > 1 ? ['Tutti', ...allowedBrands] : allowedBrands;
+
+  if (!sectors.includes(catalogSelectedSector)) {
+    catalogSelectedSector = sectors[0] || 'Tutti';
+  }
+  if (!types.includes(catalogSelectedType)) {
+    catalogSelectedType = types[0] || 'Tutte';
+  }
+  if (!brands.includes(catalogSelectedBrand)) {
+    catalogSelectedBrand = brands[0] || 'Tutti';
+  }
 
   document.getElementById('cat-sector-pills').innerHTML = sectors.map(s => `
-    <button type="button" onclick="selectCatalogSector('${s}')" class="px-3 py-1 rounded-full text-xs font-bold shrink-0 transition ${catalogSelectedSector === s ? 'bg-ios-blue text-white' : 'bg-white border border-ios-hairline text-ios-ink'}">${s}</button>
+    <button type="button" onclick="selectCatalogSector('${s.replace(/'/g, "\\'")}')" class="px-3 py-1 rounded-full text-xs font-bold shrink-0 transition ${catalogSelectedSector === s ? 'bg-ios-blue text-white' : 'bg-white border border-ios-hairline text-ios-ink'}">${s}</button>
   `).join('');
 
   document.getElementById('cat-type-pills').innerHTML = types.map(t => `
-    <button type="button" onclick="selectCatalogType('${t}')" class="px-3 py-1 rounded-full text-[11px] font-bold shrink-0 transition ${catalogSelectedType === t ? 'bg-ios-orange text-white' : 'bg-amber-50 border border-amber-200 text-amber-900'}">${t}</button>
+    <button type="button" onclick="selectCatalogType('${t.replace(/'/g, "\\'")}')" class="px-3 py-1 rounded-full text-[11px] font-bold shrink-0 transition ${catalogSelectedType === t ? 'bg-ios-orange text-white' : 'bg-amber-50 border border-amber-200 text-amber-900'}">${t}</button>
   `).join('');
 
   document.getElementById('cat-brand-pills').innerHTML = brands.map(b => `
-    <button type="button" onclick="selectCatalogBrand('${b}')" class="px-3 py-1 rounded-full text-[11px] font-bold shrink-0 transition ${catalogSelectedBrand === b ? 'bg-ios-ink text-white' : 'bg-ios-bg text-ios-muted'}">${b}</button>
+    <button type="button" onclick="selectCatalogBrand('${b.replace(/'/g, "\\'")}')" class="px-3 py-1 rounded-full text-[11px] font-bold shrink-0 transition ${catalogSelectedBrand === b ? 'bg-ios-ink text-white' : 'bg-ios-bg text-ios-muted'}">${b}</button>
   `).join('');
 }
 
