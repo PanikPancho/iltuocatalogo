@@ -241,27 +241,41 @@ function getScopedProductsForCurrentUser(ag, cat) {
   const agent = getActiveCatalogAgent();
   if (!agent) return [];
 
-  const brandIdSet = new Set((agent.assignedBrandIds || []).map(id => String(id)));
-  const brandNameSet = new Set((agent.brands || []).map(b => String(b).toLowerCase()));
-  const sectorSet = new Set((agent.categories || []).map(s => String(s).toLowerCase()));
-  const catKeySet = new Set((agent.categoryKeys || []).map(k => String(k).toLowerCase()));
+  const brandIdSet = new Set((agent.assignedBrandIds || []).map(id => String(id).trim()).filter(Boolean));
+  const brandNameSet = new Set((agent.brands || []).map(b => String(b).trim().toLowerCase()).filter(Boolean));
+  const sectorSet = new Set((agent.categories || []).map(s => String(s).trim().toLowerCase()).filter(v => v && v !== '*'));
+  const typeSet = new Set((agent.categoryKeys || []).map(k => String(k).trim().toLowerCase()).filter(Boolean));
 
-  if (!brandIdSet.size && !brandNameSet.size && !sectorSet.size && !catKeySet.size) {
-    return [];
+  const hasBrandRule = brandIdSet.size > 0 || brandNameSet.size > 0;
+  const hasSectorRule = sectorSet.size > 0;
+  const hasTypeRule = typeSet.size > 0;
+
+  if (!hasBrandRule && !hasSectorRule && !hasTypeRule) {
+    return rawProds;
   }
 
   return rawProds.filter(p => {
-    const matchesBrand =
-      (!brandIdSet.size && !brandNameSet.size) ||
-      (p.brandId && brandIdSet.has(String(p.brandId))) ||
-      (p.brand && brandNameSet.has(String(p.brand).toLowerCase()));
+    const prodBrandId = p.brandId ? String(p.brandId).trim() : '';
+    const prodBrandName = String(p.brand || '').trim().toLowerCase();
+    const prodSector = String(p.sectorCategory || '').trim().toLowerCase();
+    const prodType = String(p.productType || '').trim().toLowerCase();
 
-    const matchesSector =
-      (!sectorSet.size && !catKeySet.size) ||
-      (p.sectorCategory && sectorSet.has(String(p.sectorCategory).toLowerCase())) ||
-      (p.productType && catKeySet.has(String(p.productType).toLowerCase()));
+    if (hasBrandRule) {
+      const okBrand =
+        (prodBrandId && brandIdSet.has(prodBrandId)) ||
+        (prodBrandName && brandNameSet.has(prodBrandName));
+      if (!okBrand) return false;
+    }
 
-    return matchesBrand && matchesSector;
+    if (hasSectorRule) {
+      if (!prodSector || !sectorSet.has(prodSector)) return false;
+    }
+
+    if (hasTypeRule) {
+      if (!prodType || !typeSet.has(prodType)) return false;
+    }
+
+    return true;
   });
 }
 
@@ -479,7 +493,8 @@ function shareFilteredCatalogView() {
 function openProductDetail(prodId) {
   const ag = getCurrentAgency();
   const cat = getActiveCatalog(ag);
-  const prod = cat ? cat.products.find(p => p.id === prodId) : null;
+  const scopedList = getScopedProductsForCurrentUser(ag, cat);
+  const prod = scopedList.find(p => p.id === prodId) || (cat ? cat.products.find(p => p.id === prodId) : null);
   if (!prod) return;
 
   activeDetailProductId = prod.id;
