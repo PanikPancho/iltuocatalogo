@@ -116,6 +116,7 @@ body {
 /* Card luminose in stile dashboard editoriale */
 #view-auth form,
 #view-auth #auth-verify-box,
+#view-public-welcome > div,
 #view-backend header,
 #view-backend #be-panel-catalog > div,
 #view-backend #be-panel-agents > div,
@@ -131,10 +132,13 @@ body {
    ---------------------------------------------------------------------------- */
 @media (min-width: 768px) {
   #view-backend:not(.hidden) {
-    max-width: 1180px;
+    max-width: 1320px;
+    width: 100%;
+    padding-left: 24px;
+    padding-right: 24px;
     display: grid;
-    grid-template-columns: 248px minmax(0, 1fr);
-    gap: 18px;
+    grid-template-columns: 236px minmax(0, 1fr);
+    gap: 16px;
     align-items: start;
   }
 
@@ -147,11 +151,11 @@ body {
     grid-column: 1;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 4px;
     background-color: var(--ios-surface);
     border: 1px solid var(--ios-sep);
     border-radius: var(--radius-panel);
-    padding: 12px;
+    padding: 10px;
     box-shadow: var(--shadow-card);
     position: sticky;
     top: 16px;
@@ -161,26 +165,36 @@ body {
     width: 100%;
     text-align: left;
     justify-content: flex-start;
-    padding: 11px 14px;
+    padding: 10px 12px;
     border-radius: 12px;
-    border-bottom: 1px solid var(--ed-teal-line);
-    transition: background-color 0.16s ease, color 0.16s ease;
+    border: 1px solid transparent;
+    box-shadow: none;
+    transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
   }
 
-  #view-backend:not(.hidden) > #be-nav-tabs > button:last-child {
-    border-bottom: none;
+  #view-backend:not(.hidden) > #be-nav-tabs > button:hover:not(.bg-white) {
+    background-color: var(--ios-surface-alt);
+    color: var(--ios-ink);
   }
 
   #view-backend:not(.hidden) > #be-nav-tabs > button.bg-white {
     background-color: var(--ed-teal-soft);
+    border-color: var(--ed-teal-line);
     color: var(--ios-ink);
-    border-bottom-color: transparent;
   }
 
   #view-backend:not(.hidden) > div[id^="be-panel-"] {
     grid-column: 2;
+    min-width: 0;
     margin-top: 0;
   }
+}
+
+/* ----------------------------------------------------------------------------
+   Schermata Transitoria Condivisione Pubblica (#view-public-welcome)
+   ---------------------------------------------------------------------------- */
+#view-public-welcome:not(.hidden) > div {
+  border-radius: var(--radius-panel);
 }
 
 /* ----------------------------------------------------------------------------
@@ -213,6 +227,13 @@ body {
   min-height: 32px;
   white-space: nowrap;
   transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+/* Selettori multipli perimetro agente nella modale */
+label:has(input[data-group]):has(input[type="checkbox"]:checked) {
+  border-color: var(--ios-blue);
+  background-color: #eff6ff;
+  color: var(--ios-blue-dark);
 }
 
 /* ----------------------------------------------------------------------------
@@ -310,6 +331,7 @@ div[id^="modal-"] > div {
   }
 
   #view-auth,
+  #view-public-welcome,
   #be-nav-tabs,
   #cat-admin-preview-bar,
   #toast-box,
