@@ -349,7 +349,7 @@ function switchCatalogViewActiveCatalog(catId) {
   renderCatalogProducts();
 }
 
-ffunction populateCatalogFilters() {
+function populateCatalogFilters() {
   const ag = getCurrentAgency();
   const cat = getActiveCatalog(ag);
   const products = getScopedProductsForCurrentUser(ag, cat);
