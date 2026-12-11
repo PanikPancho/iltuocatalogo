@@ -1,932 +1,395 @@
-<!DOCTYPE html>
-<html lang="it">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>EduCatalogo B2B 2026 – Portale &amp; Catalogo iOS Light</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://unpkg.com/lucide@latest"></script>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+// ============================================================================
+// NUCLEO CONDIVISO & AVVIO – EDUCALOGO B2B 2026
+// Dipendenze: supabase-client.js, tracking.js, auth.js, backend.js, catalog.js
+// ============================================================================
 
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['-apple-system', 'BlinkMacSystemFont', 'Inter', 'Helvetica Neue', 'sans-serif'],
-          },
-          colors: {
-            ios: {
-              bg: '#F2F2F7',
-              card: '#FFFFFF',
-              sep: '#E5E5EA',
-              hairline: '#D1D1D6',
-              ink: '#1C1C1E',
-              muted: '#636366',
-              blue: '#007AFF',
-              blueDark: '#0056CC',
-              green: '#34C759',
-              greenDark: '#248A3D',
-              orange: '#FF9500',
-              red: '#FF3B30',
-            }
-          }
+const REMEMBER_KEY = 'educatalogo_b2b_remember_v1';
+const DEFAULT_SECTORS = ['Primaria', 'SS1', 'SS2', 'Università'];
+const DEFAULT_TYPES = [
+  { name: 'Scolastica', orderable: false },
+  { name: 'Parascolastica', orderable: true },
+  { name: 'Vacanze', orderable: true },
+  { name: 'INVALSI', orderable: false }
+];
+const ORDER_STATUSES = ['Nuovo', 'In preparazione', 'Completato', 'Annullato'];
+const DB_TO_UI_STATUS = {
+  new: 'Nuovo',
+  processing: 'In preparazione',
+  completed: 'Completato',
+  cancelled: 'Annullato'
+};
+const UI_TO_DB_STATUS = {
+  'Nuovo': 'new',
+  'In preparazione': 'processing',
+  'Completato': 'completed',
+  'Annullato': 'cancelled'
+};
+
+let appState = {
+  agencies: [],
+  session: null,
+  pendingAgencyId: null
+};
+
+function showToast(msg) {
+  const box = document.getElementById('toast-box');
+  if (!box) return;
+  box.textContent = msg;
+  box.classList.remove('hidden');
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => box.classList.add('hidden'), 3200);
+}
+window.showToast = showToast;
+
+function getCurrentAgency() {
+  if (!appState.agencies.length) {
+    return {
+      id: null,
+      name: 'Agenzia',
+      piva: '',
+      adminName: '',
+      adminEmail: '',
+      ordersEmail: '',
+      warehouseAccount: null,
+      activeCatalogId: null,
+      sectorCategories: [...DEFAULT_SECTORS],
+      productTypes: JSON.parse(JSON.stringify(DEFAULT_TYPES)),
+      brands: [],
+      catalogs: [],
+      agents: [],
+      orders: [],
+      ratings: []
+    };
+  }
+  if (!appState.session) return appState.agencies[0];
+  return appState.agencies.find(a => a.id === appState.session.agencyId) || appState.agencies[0];
+}
+window.getCurrentAgency = getCurrentAgency;
+
+function getActiveCatalog(agency, catalogId) {
+  const ag = agency || getCurrentAgency();
+  if (!ag.catalogs || !ag.catalogs.length) return null;
+  return ag.catalogs.find(c => c.id === (catalogId || ag.activeCatalogId)) || ag.catalogs[0];
+}
+window.getActiveCatalog = getActiveCatalog;
+
+function isProductTypeOrderable(ag, typeName) {
+  const found = (ag.productTypes || []).find(t => t.name.toLowerCase() === String(typeName || '').toLowerCase());
+  return found ? Boolean(found.orderable) : true;
+}
+window.isProductTypeOrderable = isProductTypeOrderable;
+
+function closeModal(id) {
+  const el = document.getElementById(id);
+  if (el) el.classList.add('hidden');
+}
+window.closeModal = closeModal;
+
+function extractCoversAndMeta(rawProduct) {
+  const imgJson = rawProduct?.images_json;
+  if (Array.isArray(imgJson)) {
+    return { covers: imgJson, meta: {} };
+  }
+  if (imgJson && typeof imgJson === 'object') {
+    const covers = Array.isArray(imgJson.covers)
+      ? imgJson.covers
+      : (Array.isArray(imgJson.images) ? imgJson.images : []);
+    const meta = imgJson.meta && typeof imgJson.meta === 'object' ? imgJson.meta : {};
+    return { covers, meta };
+  }
+  return { covers: [], meta: {} };
+}
+
+function mapWorkspaceToUiAgency(ws, prevActiveCatalogId = null) {
+  const agRow = ws.agency || {};
+  const brands = Array.isArray(ws.brands) ? ws.brands : [];
+  const brandById = new Map(brands.map(b => [b.id, b.name]));
+
+  const team = ws.teamProfiles || [];
+  const adminProf = team.find(p => p.role === 'agency_admin') || window.currentAuthContext?.profile || {};
+  const whProf = team.find(p => p.role === 'warehouse') || null;
+  const agentProfs = team.filter(p => p.role === 'agent');
+
+  const agentCatalogRows = ws.agentCatalogs || [];
+  const agentBrandRows = ws.agentBrands || [];
+  const agentSectorRows = ws.agentSectors || [];
+
+  const catalogs = (ws.catalogs || []).map(c => {
+    const prods = (ws.products || [])
+      .filter(p => p.catalog_id === c.id)
+      .map(p => {
+        const { covers, meta } = extractCoversAndMeta(p);
+        const resolvedBrand = (p.brand_id && brandById.get(p.brand_id)) || p.brand_name || meta.brand || '';
+        return {
+          id: p.id,
+          brandId: p.brand_id || null,
+          isbn: meta.isbn || p.code || '',
+          brand: resolvedBrand,
+          title: p.title || p.name || '',
+          sectorCategory: meta.sectorCategory || c.sector_category || 'Primaria',
+          productType: p.product_type || 'Scolastica',
+          classes: meta.classes || '',
+          authors: meta.authors || '',
+          description: p.description || '',
+          covers,
+          sortOrder: p.sort_order ?? 0,
+          orderEnabled: Boolean(p.order_enabled),
+          allowPublicCopies: Boolean(p.allow_public_copies),
+          isPublic: p.is_public !== false
+        };
+      });
+
+    return {
+      id: c.id,
+      name: c.title,
+      sectorCategory: c.sector_category || 'Primaria',
+      isPublished: Boolean(c.is_published),
+      publicSlug: c.public_slug || '',
+      sortOrder: c.sort_order ?? 0,
+      products: prods
+    };
+  });
+
+  const sectorSet = new Set(DEFAULT_SECTORS);
+  catalogs.forEach(c => {
+    if (c.sectorCategory) sectorSet.add(c.sectorCategory);
+    c.products.forEach(p => { if (p.sectorCategory) sectorSet.add(p.sectorCategory); });
+  });
+
+  const typeMap = new Map(DEFAULT_TYPES.map(t => [t.name.toLowerCase(), { ...t }]));
+  catalogs.forEach(c => {
+    c.products.forEach(p => {
+      if (p.productType) {
+        const key = p.productType.toLowerCase();
+        if (!typeMap.has(key)) {
+          typeMap.set(key, { name: p.productType, orderable: Boolean(p.orderEnabled) });
+        } else if (p.orderEnabled) {
+          typeMap.get(key).orderable = true;
         }
       }
+    });
+  });
+
+  const productById = new Map();
+  catalogs.forEach(c => c.products.forEach(p => productById.set(p.id, p)));
+  const agentNameById = new Map(agentProfs.map(a => [a.id, a.full_name || a.email]));
+
+  const mapOrderLikeRow = (row, source) => {
+    const prod = productById.get(row.product_id);
+    const dt = row.created_at ? new Date(row.created_at) : new Date();
+    const createdAt = dt.toLocaleDateString('it-IT') + ' ' + dt.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+    const isoDate = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    let parsedNotes = {};
+    try {
+      if (row.notes && row.notes.startsWith('{')) parsedNotes = JSON.parse(row.notes);
+    } catch (_) {}
+
+    return {
+      id: row.id,
+      source,
+      rawCreatedAt: row.created_at || '',
+      createdAt,
+      isoDate,
+      productId: row.product_id,
+      isbn: prod?.isbn || '',
+      title: prod?.title || `Prodotto #${row.product_id}`,
+      cover: (prod?.covers && prod.covers[0]) || '[https://placehold.co/120x160/E5E5EA/636366?text=Libro](https://placehold.co/120x160/E5E5EA/636366?text=Libro)',
+      photo: parsedNotes.photo || '',
+      qty: Number(row.quantity || 1),
+      teacher: row.customer_name || '',
+      school: parsedNotes.school || row.customer_contact || '',
+      comune: parsedNotes.comune || '',
+      agentName: (row.agent_id && agentNameById.get(row.agent_id)) || 'Agenzia',
+      status: DB_TO_UI_STATUS[row.status] || 'Nuovo'
     };
-  </script>
+  };
 
-  <!-- Foglio di stile esterno -->
-  <link rel="stylesheet" href="css/app.css" />
-</head>
-<body class="bg-ios-bg text-ios-ink min-h-dvh">
+  const orders = [
+    ...(ws.orders || []).map(o => mapOrderLikeRow(o, 'order')),
+    ...(ws.publicCopyRequests || []).map(r => mapOrderLikeRow(r, 'public_copy_request'))
+  ].sort((a, b) => String(b.rawCreatedAt).localeCompare(String(a.rawCreatedAt)));
 
-  <!-- =======================================================================
-1. SCHERMATA AUTH & ONBOARDING (LOGIN UNICO / REGISTRAZIONE AGENZIA)
-  ======================================================================== -->
-  <section id="view-auth" class="min-h-dvh flex flex-col justify-between max-w-lg mx-auto px-4 py-6">
-    <div class="space-y-4">
-      <!-- Header Brand -->
-      <div class="text-center pt-2 pb-1">
-        <div class="w-14 h-14 rounded-3xl bg-ios-blue text-white flex items-center justify-center mx-auto shadow-md mb-3">
-          <i data-lucide="book-open-check" class="w-7 h-7"></i>
-        </div>
-        <h1 class="text-2xl font-black tracking-tight text-ios-ink">EduCatalogo B2B 2026</h1>
-        <p class="text-xs font-medium text-ios-muted mt-1">
-          Portale editoriale multi-agenzia • Back-End &amp; Catalogo Mobile iOS
-        </p>
-      </div>
+  const activeCatalogId = catalogs.some(c => c.id === prevActiveCatalogId)
+    ? prevActiveCatalogId
+    : (catalogs[0]?.id || null);
 
-      <!-- Due Pulsanti Principali: Accedi / Registrati (Solo Agenzia) -->
-      <div class="bg-[#E5E5EA] p-1 rounded-2xl grid grid-cols-2 gap-1">
-        <button
-          id="auth-tab-login"
-          type="button"
-          onclick="switchAuthTab('login')"
-          class="py-2.5 rounded-xl text-xs font-extrabold transition bg-white text-ios-ink shadow-2xs"
-        >
-          Accedi
-        </button>
-        <button
-          id="auth-tab-register"
-          type="button"
-          onclick="switchAuthTab('register')"
-          class="py-2.5 rounded-xl text-xs font-extrabold transition text-ios-muted hover:text-ios-ink"
-        >
-          Registrati (Solo Agenzia)
-        </button>
-      </div>
+  return {
+    id: agRow.id,
+    name: agRow.name || 'Agenzia',
+    piva: agRow.vat_number || '',
+    address: agRow.address || '',
+    phone: agRow.phone || '',
+    adminName: adminProf.full_name || agRow.name || '',
+    adminEmail: adminProf.email || agRow.contact_email || '',
+    ordersEmail: agRow.contact_email || adminProf.email || '',
+    emailVerified: true,
+    warehouseAccount: whProf
+      ? { id: whProf.id, name: whProf.full_name || 'Magazzino', email: whProf.email, password: '••••••••', isActive: whProf.is_active }
+      : null,
+    activeCatalogId,
+    sectorCategories: Array.from(sectorSet),
+    productTypes: Array.from(typeMap.values()),
+    brands,
+    catalogs,
+    agents: agentProfs.map(a => {
+      const assignedCatalogIds = agentCatalogRows
+        .filter(r => r.agent_id === a.id)
+        .map(r => r.catalog_id);
 
-      <!-- FORM ACCEDI UNIFICATO (RICONOSCIMENTO AUTOMATICO RUOLO) -->
-      <form id="auth-login-form" onsubmit="handleLoginSubmit(event)" class="bg-white rounded-3xl border border-ios-sep p-4 space-y-3 shadow-2xs">
-        <div>
-          <div class="text-xs font-black text-ios-ink">Accesso Unificato Portale</div>
-          <p class="text-[11px] text-ios-muted mt-0.5">
-            Inserisci la tua email aziendale: il sistema riconosce automaticamente il ruolo (<strong>Agenzia Admin</strong>, <strong>Agente</strong> o <strong>Magazzino</strong>).
-          </p>
-        </div>
+      const assignedBrandIds = agentBrandRows
+        .filter(r => r.agent_id === a.id)
+        .map(r => r.brand_id);
 
-        <div class="space-y-2.5">
-          <div>
-            <label for="login-email" class="block text-xs font-bold text-ios-ink mb-1">Email *</label>
-            <input id="login-email" type="email" required placeholder="es. admin@agenziarossi.it" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5 focus:outline-none focus:border-ios-blue" />
-          </div>
-          <div>
-            <label for="login-password" class="block text-xs font-bold text-ios-ink mb-1">Password *</label>
-            <input id="login-password" type="password" required placeholder="••••••••" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5 focus:outline-none focus:border-ios-blue" />
-          </div>
-        </div>
+      const agentBrandNames = assignedBrandIds
+        .map(bid => brandById.get(bid))
+        .filter(Boolean);
 
-        <div class="flex items-center justify-between text-xs pt-0.5">
-          <label class="inline-flex items-center gap-2 cursor-pointer select-none">
-            <input id="login-remember" type="checkbox" checked class="w-4 h-4 rounded accent-ios-blue" />
-            <span class="font-semibold text-ios-ink">Ricordami</span>
-          </label>
-          <button type="button" onclick="openPasswordRecoveryModal()" class="font-bold text-ios-blue hover:underline">
-            Password dimenticata?
-          </button>
-        </div>
+      const assignedSectors = agentSectorRows.filter(r => r.agent_id === a.id);
+      const categories = Array.from(new Set(assignedSectors.map(s => s.sector_key).filter(Boolean)));
+      const categoryKeys = Array.from(new Set(assignedSectors.map(s => s.category_key).filter(Boolean)));
+      const zones = Array.from(new Set(assignedSectors.map(s => s.zone).filter(Boolean)));
 
-        <button id="btn-auth-login-submit" type="submit" class="w-full bg-ios-blue hover:bg-ios-blueDark active:scale-[0.99] text-white font-extrabold text-sm py-3 rounded-2xl transition flex items-center justify-center gap-2">
-          <i data-lucide="log-in" class="w-4 h-4"></i>
-          <span>Accedi</span>
-        </button>
-      </form>
+      return {
+        id: a.id,
+        name: a.full_name || a.email,
+        full_name: a.full_name || a.email,
+        email: a.email,
+        password: '••••••••',
+        avatar_url: a.avatar_url || '',
+        phone: '',
+        whatsapp: '',
+        assignedCatalogIds,
+        assignedBrandIds,
+        brands: agentBrandNames,
+        assignedSectors,
+        categories,
+        categoryKeys,
+        zones,
+        isActive: Boolean(a.is_active)
+      };
+    }),
+    orders,
+    ratings: []
+  };
+}
+window.mapWorkspaceToUiAgency = mapWorkspaceToUiAgency;
 
-      <!-- FORM REGISTRA NUOVA AGENZIA (SOLO AGENZIE) -->
-      <form id="auth-register-form" onsubmit="handleRegisterAgency(event)" class="hidden bg-white rounded-3xl border border-ios-sep p-4 space-y-3 shadow-2xs">
-        <div class="bg-blue-50 border border-blue-200 rounded-2xl p-2.5 text-[11px] text-ios-blue font-semibold">
-          Registrazione riservata esclusivamente alle <strong>Agenzie Editoriali</strong>. Agenti e Magazzino vengono creati dall'Admin nel Back-End.
-        </div>
+async function syncWorkspaceIntoAppState() {
+  const prevId = getCurrentAgency()?.activeCatalogId || null;
+  const ws = await loadAgencyWorkspaceData();
+  const mapped = mapWorkspaceToUiAgency(ws, prevId);
+  appState.agencies = [mapped];
+  return mapped;
+}
+window.syncWorkspaceIntoAppState = syncWorkspaceIntoAppState;
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <div>
-            <label for="reg-ragione-sociale" class="block text-xs font-bold text-ios-ink mb-1">Ragione Sociale *</label>
-            <input id="reg-ragione-sociale" type="text" required placeholder="Es. Agenzia Editoriale Rossi Srl" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5 focus:outline-none focus:border-ios-blue" />
-          </div>
-          <div>
-            <label for="reg-piva" class="block text-xs font-bold text-ios-ink mb-1">Partita IVA (P.IVA) *</label>
-            <input id="reg-piva" type="text" required maxlength="13" placeholder="Es. 01234567890 o IT01234567890" class="w-full text-xs font-mono uppercase bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5 focus:outline-none focus:border-ios-blue" />
-          </div>
-        </div>
+window.addEventListener('DOMContentLoaded', async () => {
+  loadRememberedCredentials();
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <div>
-            <label for="reg-admin-fullname" class="block text-xs font-bold text-ios-ink mb-1">Nome e Cognome Referente *</label>
-            <input id="reg-admin-fullname" type="text" required placeholder="Es. Roberto Rossi" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5 focus:outline-none focus:border-ios-blue" />
-          </div>
-          <div>
-            <label for="reg-admin-email" class="block text-xs font-bold text-ios-ink mb-1">Email di Admin *</label>
-            <input id="reg-admin-email" type="email" required placeholder="admin@tuaagenzia.it" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5 focus:outline-none focus:border-ios-blue" />
-          </div>
-        </div>
+  const { catalogParam, slugParam, agencyParam, agentParam, productParam } = getCatalogRouteParamsFromUrl();
+  const hasPublicParam = Boolean(catalogParam || slugParam || agencyParam || agentParam || productParam);
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <div>
-            <label for="reg-password" class="block text-xs font-bold text-ios-ink mb-1">Password (min. 8 caratteri) *</label>
-            <input id="reg-password" type="password" required minlength="8" oninput="updatePasswordStrengthIndicator(this.value)" placeholder="Almeno 8 caratteri" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5 focus:outline-none focus:border-ios-blue" />
-          </div>
-          <div>
-            <label for="reg-password-confirm" class="block text-xs font-bold text-ios-ink mb-1">Conferma Password *</label>
-            <input id="reg-password-confirm" type="password" required minlength="8" placeholder="Ripeti password" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5 focus:outline-none focus:border-ios-blue" />
-          </div>
-        </div>
+  if (hasPublicParam) {
+    isPublicShareMode = true;
+    publicShareAgentId = agentParam || null;
+    document.getElementById('view-auth')?.classList.add('hidden');
 
-        <div class="bg-ios-bg rounded-2xl p-2.5 border border-ios-sep space-y-1">
-          <div class="flex items-center justify-between text-[11px]">
-            <span class="font-bold text-ios-muted">Sicurezza password:</span>
-            <span id="reg-pwd-strength-label" class="font-extrabold text-ios-muted">Inserisci almeno 8 caratteri</span>
-          </div>
-          <div class="w-full h-1.5 bg-ios-sep rounded-full overflow-hidden">
-            <div id="reg-pwd-strength-bar" class="h-full w-0 bg-ios-red transition-all duration-200"></div>
-          </div>
-        </div>
+    try {
+      const shareData = await loadPublicCatalogShareRpc({
+        agencyId: agencyParam,
+        catalogId: catalogParam,
+        agentId: agentParam,
+        slug: slugParam
+      });
 
-        <button id="btn-auth-register-submit" type="submit" class="w-full bg-ios-blue hover:bg-ios-blueDark active:scale-[0.99] text-white font-extrabold text-sm py-3 rounded-2xl transition flex items-center justify-center gap-2">
-          <i data-lucide="building-2" class="w-4 h-4"></i>
-          <span>Crea Account Agenzia e Invia Conferma</span>
-        </button>
-      </form>
+      if (shareData && shareData.agency && shareData.catalog) {
+        const mappedPublicAgency = mapWorkspaceToUiAgency({
+          agency: {
+            id: shareData.agency.id,
+            name: shareData.agency.agency_name || shareData.agency.name,
+            contact_email: shareData.agency.contact_email,
+            phone: shareData.agency.contact_phone || ''
+          },
+          brands: [],
+          catalogs: [shareData.catalog],
+          products: shareData.products || [],
+          teamProfiles: shareData.agent ? [{ ...shareData.agent, role: 'agent', is_active: true }] : [],
+          orders: [],
+          publicCopyRequests: []
+        }, shareData.catalog.id);
 
-      <!-- BOX CONFERMA LINK EMAIL DOPO REGISTRAZIONE -->
-      <div id="auth-verify-box" class="hidden bg-white rounded-3xl border border-ios-sep p-4 space-y-3 shadow-2xs">
-        <div class="flex items-center gap-2.5">
-          <div class="w-10 h-10 rounded-2xl bg-blue-50 text-ios-blue flex items-center justify-center shrink-0">
-            <i data-lucide="mail-check" class="w-5 h-5"></i>
-          </div>
-          <div>
-            <h3 class="text-sm font-black text-ios-ink">Conferma il tuo indirizzo email</h3>
-            <p class="text-[11px] text-ios-muted">Abbiamo inviato un link di attivazione a <strong id="verify-target-email" class="text-ios-ink"></strong></p>
-          </div>
-        </div>
-        <div class="bg-ios-bg rounded-2xl p-3 border border-ios-sep space-y-2 text-xs">
-          <div class="font-bold text-ios-ink">Controlla la casella di posta</div>
-          <p class="text-[11px] text-ios-muted">Clicca sul link ricevuto via email per attivare l'account <strong id="verify-agency-name" class="text-ios-ink"></strong> e accedere al portale.</p>
-        </div>
-        <button type="button" onclick="cancelPendingVerification()" class="w-full text-xs font-bold text-ios-blue py-1">
-          ← Torna al Login
-        </button>
-      </div>
-    </div>
-  </section>
+        appState.agencies = [mappedPublicAgency];
+        appState.session = null;
+        isAdminCatalogPreview = false;
 
-  <!-- =======================================================================
-2. PANNELLO BACK-END AGENZIA / MAGAZZINO (BACK-OFFICE)
-  ======================================================================== -->
-  <section id="view-backend" class="hidden min-h-dvh max-w-4xl mx-auto px-4 py-5 space-y-4">
-    <!-- Top Header Back-End -->
-    <header class="bg-white rounded-3xl border border-ios-sep p-4 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
-      <div class="min-w-0">
-        <div class="flex items-center gap-2">
-          <span id="be-role-badge" class="text-[10px] font-extrabold uppercase tracking-wider bg-blue-50 text-ios-blue px-2 py-0.5 rounded-full">Back-End Agenzia</span>
-        </div>
-        <h2 id="be-agency-title" class="text-lg font-black text-ios-ink truncate mt-0.5">Agenzia</h2>
-        <p id="be-agency-subtitle" class="text-xs text-ios-muted truncate">Back-Office Multi-Agente</p>
-      </div>
-      <div class="flex items-center gap-2 shrink-0">
-        <button id="be-preview-catalog-btn" type="button" onclick="openCatalogFromBackend()" class="bg-ios-blue hover:bg-ios-blueDark text-white font-bold text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-1.5 transition">
-          <i data-lucide="eye" class="w-4 h-4"></i>
-          <span>Anteprima Catalogo</span>
-        </button>
-        <button type="button" onclick="logoutToAuth()" class="bg-ios-bg hover:bg-slate-200 text-ios-ink font-bold text-xs px-3 py-2.5 rounded-xl border border-ios-hairline flex items-center gap-1.5 transition">
-          <i data-lucide="log-out" class="w-4 h-4 text-ios-red"></i>
-          <span>Esci</span>
-        </button>
-      </div>
-    </header>
+        openPublicWelcomeScreen({
+          agencyName: shareData.agency.agency_name || shareData.agency.name,
+          catalogName: shareData.catalog.title,
+          agent: shareData.agent
+        });
 
-    <!-- Navigation Tabs Back-End -->
-    <nav id="be-nav-tabs" class="bg-[#E5E5EA] p-1 rounded-2xl grid grid-cols-4 gap-1">
-      <button id="be-tab-catalog" type="button" onclick="switchBackendTab('catalog')" class="py-2 px-2 rounded-xl text-[11px] sm:text-xs font-extrabold transition bg-white text-ios-ink shadow-2xs truncate">
-        Catalogo &amp; CSV
-      </button>
-      <button id="be-tab-agents" type="button" onclick="switchBackendTab('agents')" class="py-2 px-2 rounded-xl text-[11px] sm:text-xs font-extrabold transition text-ios-muted hover:text-ios-ink truncate">
-        Agenti &amp; Zone
-      </button>
-      <button id="be-tab-analytics" type="button" onclick="switchBackendTab('analytics')" class="py-2 px-2 rounded-xl text-[11px] sm:text-xs font-extrabold transition text-ios-muted hover:text-ios-ink truncate">
-        Analisi &amp; Ordini
-      </button>
-      <button id="be-tab-settings" type="button" onclick="switchBackendTab('settings')" class="py-2 px-2 rounded-xl text-[11px] sm:text-xs font-extrabold transition text-ios-muted hover:text-ios-ink truncate">
-        Cloud &amp; Profilo
-      </button>
-    </nav>
+        if (productParam) {
+          enterCatalogFromWelcome();
+          openProductDetail(productParam);
+        }
 
-    <!-- TAB 1: CATALOGO & CSV -->
-    <div id="be-panel-catalog" class="space-y-4">
-      <!-- Selettore & Creazione Multi-Catalogo -->
-      <div class="bg-white rounded-3xl border border-ios-sep p-4 space-y-3 shadow-2xs">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 class="text-sm font-black text-ios-ink">Gestione Cataloghi</h3>
-            <p class="text-[11px] text-ios-muted">Crea, rinomina o seleziona il catalogo attivo da popolare e pubblicare</p>
-          </div>
-          <div class="flex flex-wrap items-center gap-1.5">
-            <select id="be-catalog-select" onchange="switchAgencyActiveCatalog(this.value)" class="text-xs font-bold bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2 focus:outline-none focus:border-ios-blue"></select>
-            <button type="button" onclick="openCatalogModal('create')" class="bg-ios-blue hover:bg-ios-blueDark text-white font-bold text-xs px-3 py-2 rounded-xl flex items-center gap-1">
-              <i data-lucide="folder-plus" class="w-3.5 h-3.5"></i>
-              <span>Nuovo Catalogo</span>
-            </button>
-            <button type="button" onclick="openCatalogModal('rename')" class="bg-ios-bg hover:bg-slate-200 text-ios-ink font-bold text-xs p-2 rounded-xl border border-ios-hairline" title="Rinomina catalogo">
-              <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
-            </button>
-            <button type="button" onclick="openDeleteCatalogConfirmModal()" class="bg-ios-bg hover:bg-red-50 text-ios-red font-bold text-xs p-2 rounded-xl border border-ios-hairline" title="Elimina catalogo selezionato">
-              <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-            </button>
-          </div>
-        </div>
-      </div>
+        if (window.lucide?.createIcons) window.lucide.createIcons();
+        return;
+      }
 
-      <!-- Azioni Prodotti & CSV 1 -->
-      <div class="bg-white rounded-3xl border border-ios-sep p-4 space-y-3 shadow-2xs">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="relative flex-1 min-w-[200px]">
-            <i data-lucide="search" class="w-4 h-4 text-ios-muted absolute left-3 top-1/2 -translate-y-1/2"></i>
-            <input id="be-product-search" type="text" oninput="renderBackendCatalogList()" placeholder="Cerca titolo, ISBN, marchio, settore o tipologia..." class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl pl-9 pr-3 py-2.5 focus:outline-none focus:border-ios-blue" />
-          </div>
-          <div class="flex items-center gap-2">
-            <button type="button" onclick="openBackendCsvModal('products')" class="bg-ios-bg hover:bg-slate-200 text-ios-ink font-bold text-xs px-3 py-2.5 rounded-xl border border-ios-hairline flex items-center gap-1.5">
-              <i data-lucide="file-spreadsheet" class="w-4 h-4 text-ios-blue"></i>
-              <span>CSV 1 Prodotti</span>
-            </button>
-            <button type="button" onclick="openBackendProductModal()" class="bg-ios-blue hover:bg-ios-blueDark text-white font-bold text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-1.5">
-              <i data-lucide="plus" class="w-4 h-4"></i>
-              <span>Nuovo Prodotto</span>
-            </button>
-          </div>
-        </div>
-        <div class="flex items-center justify-between text-[11px] text-ios-muted">
-          <span>Ordina posizione: usa le frecce <strong>↑ ↓</strong> su PC o trascina la riga con il dito su smartphone</span>
-        </div>
-        <div id="be-products-list" class="space-y-2"></div>
-      </div>
+      if (productParam) {
+        const pubProd = await loadPublicProductByRpc(productParam);
+        if (pubProd && pubProd.product && pubProd.agency) {
+          const prodRow = pubProd.product;
+          const agRow = pubProd.agency;
+          const mappedSingle = mapWorkspaceToUiAgency({
+            agency: {
+              id: agRow.id,
+              name: agRow.agency_name || agRow.name,
+              contact_email: agRow.contact_email,
+              phone: agRow.contact_phone || ''
+            },
+            brands: [],
+            catalogs: [{
+              id: prodRow.catalog_id || 'public-catalog',
+              title: agRow.agency_name || 'Catalogo',
+              sector_category: 'Primaria',
+              is_published: true
+            }],
+            products: [{
+              ...prodRow,
+              catalog_id: prodRow.catalog_id || 'public-catalog',
+              title: prodRow.name || prodRow.title
+            }],
+            teamProfiles: [],
+            orders: [],
+            publicCopyRequests: []
+          }, prodRow.catalog_id || 'public-catalog');
 
-      <!-- DUE SEZIONI DISTINTE: A) CATEGORIE DI SETTORE  |  B) TIPOLOGIE DI PRODOTTO (CON LOGICA ACQUISTO) -->
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <!-- A) Categorie di Settore (Ordine Scolastico) -->
-        <div class="bg-white rounded-3xl border border-ios-sep p-4 space-y-3 shadow-2xs">
-          <div>
-            <span class="text-[10px] font-extrabold uppercase tracking-wider text-ios-blue bg-blue-50 px-2 py-0.5 rounded-full">1. Ordine Scolastico</span>
-            <h3 class="text-sm font-black text-ios-ink mt-1">Categorie di Settore</h3>
-            <p class="text-[11px] text-ios-muted">Elenco nel menu a tendina prodotto (es. Primaria, SS1, SS2, Università)</p>
-          </div>
-          <form onsubmit="addAgencySectorCategory(event)" class="flex items-center gap-1.5">
-            <input id="be-new-sector-input" type="text" placeholder="Nuovo settore (es. Infanzia)" class="flex-1 text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2 focus:outline-none focus:border-ios-blue" />
-            <button type="submit" class="bg-ios-blue hover:bg-ios-blueDark text-white font-bold text-xs px-3 py-2 rounded-xl flex items-center gap-1 shrink-0">
-              <i data-lucide="plus" class="w-3.5 h-3.5"></i>
-              <span>Aggiungi</span>
-            </button>
-          </form>
-          <div id="be-sector-categories-list" class="space-y-1.5"></div>
-        </div>
+          appState.agencies = [mappedSingle];
+          appState.session = null;
+          isAdminCatalogPreview = false;
+          openCatalogScreen();
+          openProductDetail(prodRow.id);
+          if (window.lucide?.createIcons) window.lucide.createIcons();
+          return;
+        }
+      }
 
-        <!-- B) Tipologie di Prodotto & Logiche di Acquisto / Ordine -->
-        <div class="bg-white rounded-3xl border border-ios-sep p-4 space-y-3 shadow-2xs">
-          <div>
-            <span class="text-[10px] font-extrabold uppercase tracking-wider text-amber-900 bg-amber-100 px-2 py-0.5 rounded-full">2. Linea &amp; Logica Acquisto</span>
-            <h3 class="text-sm font-black text-ios-ink mt-1">Tipologie di Prodotto</h3>
-            <p class="text-[11px] text-ios-muted">Se disattivata, nel Front-End il pulsante <strong>Ordina</strong> viene nascosto (<strong id="be-cat-orders-email" class="text-ios-ink"></strong>)</p>
-          </div>
-          <form onsubmit="addAgencyProductType(event)" class="flex items-center gap-1.5">
-            <input id="be-new-type-input" type="text" placeholder="Nuova tipologia (es. Atlanti)" class="flex-1 text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2 focus:outline-none focus:border-ios-blue" />
-            <button type="submit" class="bg-ios-blue hover:bg-ios-blueDark text-white font-bold text-xs px-3 py-2 rounded-xl flex items-center gap-1 shrink-0">
-              <i data-lucide="plus" class="w-3.5 h-3.5"></i>
-              <span>Aggiungi</span>
-            </button>
-          </form>
-          <div id="be-product-types-list" class="space-y-1.5"></div>
-        </div>
-      </div>
-    </div>
+      document.documentElement.classList.remove('is-public-share-boot');
+      document.getElementById('view-auth')?.classList.remove('hidden');
+      showToast('Catalogo o prodotto non disponibile o non pubblicato.');
+    } catch (err) {
+      document.documentElement.classList.remove('is-public-share-boot');
+      document.getElementById('view-auth')?.classList.remove('hidden');
+      showToast(err.message || 'Risorsa pubblica non disponibile');
+    }
+  }
 
-    <!-- TAB 2: AGENTI & ZONE -->
-    <div id="be-panel-agents" class="hidden space-y-4">
-      <div class="bg-white rounded-3xl border border-ios-sep p-4 space-y-3 shadow-2xs">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 class="text-sm font-black text-ios-ink">Account Agenti &amp; Recapiti</h3>
-            <p class="text-[11px] text-ios-muted">Solo l'agenzia può creare o abilitare gli agenti e assegnare marchi, settori e zone</p>
-          </div>
-          <div class="flex items-center gap-2">
-            <button type="button" onclick="openBackendCsvModal('assignments')" class="bg-ios-bg hover:bg-slate-200 text-ios-ink font-bold text-xs px-3 py-2.5 rounded-xl border border-ios-hairline flex items-center gap-1.5">
-              <i data-lucide="map-pinned" class="w-4 h-4 text-ios-blue"></i>
-              <span>CSV 2 Zone &amp; Agenti</span>
-            </button>
-            <button type="button" onclick="openBackendAgentModal()" class="bg-ios-blue hover:bg-ios-blueDark text-white font-bold text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-1.5">
-              <i data-lucide="user-plus" class="w-4 h-4"></i>
-              <span>Nuovo Agente</span>
-            </button>
-          </div>
-        </div>
-        <div id="be-agents-list" class="space-y-2.5"></div>
-      </div>
-    </div>
+  const ctx = await restorePortalSession();
+  if (ctx && ctx.profile) {
+    await applySupabaseSessionContext(ctx);
+  }
 
-    <!-- TAB 3: ANALISI & ORDINI -->
-    <div id="be-panel-analytics" class="space-y-4">
-      <div id="be-kpi-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5"></div>
-      <div class="bg-white rounded-3xl border border-ios-sep p-4 space-y-3 shadow-2xs">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h3 class="text-sm font-black text-ios-ink">Registro Richieste Copie / Ordini</h3>
-          <div class="flex flex-wrap items-center gap-2">
-            <input id="be-orders-date-filter" type="date" onchange="renderBackendAnalytics()" class="text-xs font-semibold bg-ios-bg border border-ios-hairline rounded-xl px-2.5 py-1.5" title="Filtra per data" />
-            <button id="be-orders-date-clear" type="button" onclick="clearOrdersDateFilter()" class="hidden text-[11px] font-bold text-ios-blue px-2 py-1.5 rounded-xl bg-blue-50">Tutte le date</button>
-            <select id="be-orders-agent-filter" onchange="renderBackendAnalytics()" class="text-xs font-semibold bg-ios-bg border border-ios-hairline rounded-xl px-2.5 py-2"></select>
-            <button type="button" onclick="printAllOrdersReport()" class="bg-ios-bg hover:bg-slate-200 text-ios-ink font-bold text-xs px-3 py-2 rounded-xl border border-ios-hairline flex items-center gap-1">
-              <i data-lucide="printer" class="w-3.5 h-3.5"></i>
-              <span>Stampa</span>
-            </button>
-            <button type="button" onclick="exportOrdersCsv()" class="bg-ios-blue hover:bg-ios-blueDark text-white font-bold text-xs px-3 py-2 rounded-xl flex items-center gap-1">
-              <i data-lucide="download" class="w-3.5 h-3.5"></i>
-              <span>Esporta CSV</span>
-            </button>
-          </div>
-        </div>
-        <div id="be-orders-list" class="space-y-2.5"></div>
-      </div>
-
-      <div class="bg-white rounded-3xl border border-ios-sep p-4 space-y-3 shadow-2xs">
-        <h3 class="text-sm font-black text-ios-ink">Valutazioni &amp; Voti Docenti</h3>
-        <div id="be-ratings-list" class="space-y-2"></div>
-      </div>
-    </div>
-
-    <!-- TAB 4: CLOUD & PROFILO -->
-    <div id="be-panel-settings" class="hidden space-y-4">
-      <form onsubmit="saveAgencySettings(event)" class="bg-white rounded-3xl border border-ios-sep p-4 space-y-3 shadow-2xs">
-        <h3 class="text-sm font-black text-ios-ink">Dati Agenzia &amp; Email Ordini</h3>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <div>
-            <label class="block text-xs font-bold text-ios-ink mb-1">Ragione Sociale</label>
-            <input id="set-agency-name" type="text" required class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-ios-ink mb-1">Partita IVA (P.IVA)</label>
-            <input id="set-agency-piva" type="text" required class="w-full text-xs font-mono uppercase bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-ios-ink mb-1">Referente Admin</label>
-            <input id="set-admin-name" type="text" required class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-ios-ink mb-1">Email Admin</label>
-            <input id="set-admin-email" type="email" required class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-          </div>
-          <div class="sm:col-span-2">
-            <label class="block text-xs font-bold text-ios-ink mb-1">Email Ricezione Ordini / Copie Docenti</label>
-            <input id="set-orders-email" type="email" required class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-          </div>
-        </div>
-        <button type="submit" class="bg-ios-blue hover:bg-ios-blueDark text-white font-bold text-xs px-4 py-2.5 rounded-xl">
-          Salva Dati Agenzia
-        </button>
-      </form>
-
-      <!-- Account Magazzino & Gestione Password Magazzino -->
-      <form onsubmit="saveWarehouseAccount(event)" class="bg-white rounded-3xl border border-ios-sep p-4 space-y-3 shadow-2xs">
-        <div class="flex items-center justify-between gap-2">
-          <div>
-            <h3 class="text-sm font-black text-ios-ink">Account Magazzino &amp; Password</h3>
-            <p class="text-[11px] text-ios-muted">Accede esclusivamente alla sezione <strong>Analisi &amp; Ordini</strong> per preparare e aggiornare gli ordini</p>
-          </div>
-          <button id="wh-delete-btn" type="button" onclick="deleteWarehouseAccount()" class="hidden text-xs font-bold text-ios-red bg-red-50 px-2.5 py-1.5 rounded-xl border border-red-200">
-            Rimuovi Account
-          </button>
-        </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <div>
-            <label class="block text-xs font-bold text-ios-ink mb-1">Referente (Nome e Cognome) *</label>
-            <input id="wh-fullname" type="text" required placeholder="Es. Luca Ferri" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-ios-ink mb-1">Email di Magazzino *</label>
-            <input id="wh-email" type="email" required placeholder="magazzino@tuaagenzia.it" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-ios-ink mb-1">Password Accesso Magazzino (min. 8 car.) *</label>
-            <input id="wh-password" type="text" required minlength="8" placeholder="Password magazzino" class="w-full text-xs font-mono bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-ios-ink mb-1">Conferma Password *</label>
-            <input id="wh-password-confirm" type="text" required minlength="8" placeholder="Ripeti password" class="w-full text-xs font-mono bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-          </div>
-        </div>
-        <button type="submit" class="bg-ios-blue hover:bg-ios-blueDark text-white font-bold text-xs px-4 py-2.5 rounded-xl">
-          Salva Account e Password Magazzino
-        </button>
-      </form>
-
-      <!-- Gestione Diretta Password Agenti dal Profilo Agenzia -->
-      <div class="bg-white rounded-3xl border border-ios-sep p-4 space-y-3 shadow-2xs">
-        <div>
-          <h3 class="text-sm font-black text-ios-ink">Gestione Password Agenti</h3>
-          <p class="text-[11px] text-ios-muted">Stato degli agenti collegati all'agenzia su Supabase</p>
-        </div>
-        <div id="set-agents-passwords-list" class="space-y-2"></div>
-      </div>
-    </div>
-  </section>
-
-  <!-- =======================================================================
-3. VISTA CATALOGO FRONT-OFFICE PULITA (SENZA SELETTORE ZONE)
-  ======================================================================== -->
-  <section id="view-catalog" class="hidden min-h-dvh max-w-4xl mx-auto pb-16">
-    <!-- Barra Anteprima Admin (solo se aperta dal Back-End) -->
-    <div id="cat-admin-preview-bar" class="hidden bg-ios-ink text-white px-4 py-2 flex items-center justify-between text-xs">
-      <span class="font-semibold truncate">Modalità Anteprima Admin • <strong id="cat-preview-agency-name"></strong></span>
-      <button type="button" onclick="returnToBackendFromPreview()" class="bg-white text-ios-ink font-extrabold px-2.5 py-1 rounded-lg shrink-0">
-        ← Torna al Back-End
-      </button>
-    </div>
-
-    <!-- Header Catalogo -->
-    <header class="sticky top-0 z-20 frosted border-b border-ios-sep px-4 py-3 space-y-2.5">
-      <div class="flex items-center justify-between gap-2">
-        <div class="min-w-0">
-          <div class="flex items-center gap-1.5">
-            <span id="cat-role-badge" class="text-[10px] font-extrabold uppercase tracking-wider bg-blue-50 text-ios-blue px-2 py-0.5 rounded-full">Catalogo</span>
-            <select id="cat-catalog-switcher" onchange="switchCatalogViewActiveCatalog(this.value)" class="text-[11px] font-bold bg-ios-bg border border-ios-hairline rounded-lg px-2 py-0.5"></select>
-          </div>
-          <h1 id="cat-header-title" class="text-lg font-black text-ios-ink truncate mt-0.5">Catalogo Editoriale</h1>
-          <p id="cat-header-subtitle" class="text-[11px] text-ios-muted truncate"></p>
-        </div>
-        <div class="flex items-center gap-1.5 shrink-0">
-          <button type="button" onclick="shareFilteredCatalogView()" class="bg-ios-bg hover:bg-slate-200 text-ios-blue font-bold text-xs px-3 py-2 rounded-xl border border-ios-hairline flex items-center gap-1">
-            <i data-lucide="share-2" class="w-3.5 h-3.5"></i>
-            <span>Condividi</span>
-          </button>
-          <button id="cat-logout-btn" type="button" onclick="logoutToAuth()" class="bg-ios-bg hover:bg-red-50 text-ios-red font-bold text-xs p-2 rounded-xl border border-ios-hairline" title="Esci">
-            <i data-lucide="log-out" class="w-4 h-4"></i>
-          </button>
-        </div>
-      </div>
-
-      <!-- Ricerca Catalogo (senza selettore scuole/zone nel front-end) -->
-      <div class="relative">
-        <i data-lucide="search" class="w-4 h-4 text-ios-muted absolute left-3 top-1/2 -translate-y-1/2"></i>
-        <input id="cat-search-input" type="text" oninput="renderCatalogProducts()" placeholder="Cerca titolo, autore, classe o ISBN..." class="w-full text-xs bg-[#E5E5EA]/70 border border-transparent focus:bg-white focus:border-ios-blue rounded-xl pl-9 pr-3 py-2 focus:outline-none" />
-      </div>
-
-      <!-- Pillole Filtri: 1) Settore Scolastico  2) Tipologia Prodotto  3) Marchi -->
-      <div class="space-y-1.5">
-        <div id="cat-sector-pills" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar"></div>
-        <div id="cat-type-pills" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar"></div>
-        <div id="cat-brand-pills" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar"></div>
-      </div>
-    </header>
-
-    <!-- Banner Agente Referente -->
-    <div class="px-4 pt-3">
-      <div id="cat-agent-banner" class="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 flex items-center justify-between gap-2">
-        <div class="min-w-0">
-          <div class="text-[10px] font-extrabold uppercase tracking-wider text-ios-greenDark">Rappresentante di zona</div>
-          <div id="cat-agent-banner-name" class="text-xs font-black text-ios-ink truncate">Referente Agenzia</div>
-          <div id="cat-agent-banner-meta" class="text-[11px] text-ios-muted truncate"></div>
-        </div>
-        <button type="button" onclick="openAgentContactModal()" class="bg-ios-green hover:bg-ios-greenDark text-white font-extrabold text-xs px-3 py-2 rounded-xl shrink-0 flex items-center gap-1">
-          <i data-lucide="phone-call" class="w-3.5 h-3.5"></i>
-          <span>Contatta</span>
-        </button>
-      </div>
-    </div>
-
-    <!-- Lista Prodotti -->
-    <main class="px-4 pt-3 space-y-2.5">
-      <div class="flex items-center justify-between text-[11px] font-bold text-ios-muted">
-        <span id="cat-results-count">0 titoli</span>
-      </div>
-      <div id="cat-products-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></div>
-    </main>
-  </section>
-
-  <!-- =======================================================================
-4. SCHEDA PRODOTTO (DETTAGLIO + CAROSELLO + VOTO + PULSANTE ORDINA CONDIZIONALE)
-  ======================================================================== -->
-  <div id="product-detail-overlay" class="hidden fixed inset-0 z-40 bg-ios-bg overflow-y-auto">
-    <div class="max-w-2xl mx-auto min-h-dvh flex flex-col">
-      <header class="sticky top-0 z-10 frosted border-b border-ios-sep px-4 py-3 flex items-center justify-between">
-        <button type="button" onclick="closeProductDetail()" class="text-ios-blue font-bold text-sm flex items-center gap-1">
-          <i data-lucide="chevron-left" class="w-5 h-5"></i>
-          <span>Catalogo</span>
-        </button>
-        <div class="flex items-center gap-2">
-          <button type="button" onclick="shareSingleProduct()" class="bg-ios-bg hover:bg-slate-200 text-ios-blue font-bold text-xs px-3 py-1.5 rounded-xl border border-ios-hairline flex items-center gap-1">
-            <i data-lucide="share-2" class="w-3.5 h-3.5"></i>
-            <span>Condividi Scheda</span>
-          </button>
-        </div>
-      </header>
-
-      <div class="p-4 space-y-4 flex-1">
-        <!-- Carosello Copertine Multiple -->
-        <div class="bg-white rounded-3xl border border-ios-sep p-4 space-y-2.5 shadow-2xs">
-          <div class="relative flex items-center justify-center bg-ios-bg rounded-2xl p-4 overflow-hidden">
-            <button type="button" id="detail-carousel-prev" onclick="stepDetailCarousel(-1)" class="hidden absolute left-2 z-10 w-8 h-8 rounded-full bg-white/90 border border-ios-hairline flex items-center justify-center shadow-2xs">
-              <i data-lucide="chevron-left" class="w-4 h-4"></i>
-            </button>
-            <img id="detail-cover-img" src="" alt="Copertina libro" class="h-60 w-auto object-contain rounded-xl book-shadow transition" />
-            <button type="button" id="detail-carousel-next" onclick="stepDetailCarousel(1)" class="hidden absolute right-2 z-10 w-8 h-8 rounded-full bg-white/90 border border-ios-hairline flex items-center justify-center shadow-2xs">
-              <i data-lucide="chevron-right" class="w-4 h-4"></i>
-            </button>
-          </div>
-          <div id="detail-carousel-dots" class="flex items-center justify-center gap-1.5"></div>
-        </div>
-
-        <!-- Intestazione & Metadati -->
-        <div class="bg-white rounded-3xl border border-ios-sep p-4 space-y-2 shadow-2xs">
-          <div class="flex flex-wrap items-center gap-1.5">
-            <span id="detail-brand-badge" class="text-[11px] font-extrabold bg-blue-50 text-ios-blue px-2.5 py-0.5 rounded-full"></span>
-            <span id="detail-sector-badge" class="text-[11px] font-bold bg-ios-bg text-ios-ink px-2.5 py-0.5 rounded-full"></span>
-            <span id="detail-type-badge" class="text-[11px] font-bold bg-amber-50 text-amber-900 px-2.5 py-0.5 rounded-full"></span>
-            <span id="detail-classes-badge" class="text-[11px] font-bold bg-ios-bg text-ios-muted px-2.5 py-0.5 rounded-full"></span>
-          </div>
-          <h2 id="detail-title" class="text-xl font-black text-ios-ink leading-snug"></h2>
-          <p id="detail-authors" class="text-xs font-medium text-ios-muted"></p>
-          <div class="pt-1 flex items-center justify-between border-t border-ios-sep text-xs">
-            <span class="text-ios-muted font-semibold">ISBN: <strong id="detail-isbn" class="font-mono text-ios-ink tabular-nums"></strong></span>
-            <button type="button" onclick="copyDetailIsbn()" class="text-ios-blue font-bold">Copia ISBN</button>
-          </div>
-          <p id="detail-description" class="text-xs text-ios-ink leading-relaxed pt-1"></p>
-        </div>
-
-        <!-- Voto Docente -->
-        <div class="bg-white rounded-3xl border border-ios-sep p-4 flex items-center justify-between gap-2 shadow-2xs">
-          <div>
-            <div class="text-xs font-black text-ios-ink">Valuta questo testo</div>
-            <div id="detail-rating-summary" class="text-[11px] text-ios-muted">Tocca una stella per votare</div>
-          </div>
-          <div id="detail-stars-row" class="flex items-center gap-1"></div>
-        </div>
-
-        <!-- Pulsante Ordina / Richiedi Copie (NASCOSTO se non abilitato) -->
-        <div id="detail-order-cta-box" class="hidden bg-amber-50 border border-amber-200 rounded-3xl p-4 space-y-2">
-          <div class="text-xs font-black text-amber-900">Comunicazione copie / ordine abilitata</div>
-          <p class="text-[11px] text-amber-800">Inserisci le quantità richieste e invia i recapiti all'agenzia.</p>
-          <button type="button" onclick="openOrderRequestModal()" class="w-full bg-ios-orange hover:opacity-95 text-white font-extrabold text-sm py-3 rounded-2xl flex items-center justify-center gap-2">
-            <i data-lucide="shopping-bag" class="w-4 h-4"></i>
-            <span>Comunica Copie / Ordina</span>
-          </button>
-        </div>
-
-        <!-- Contatto Rappresentante -->
-        <div class="bg-emerald-50 border border-emerald-200 rounded-3xl p-4 flex items-center justify-between gap-2">
-          <div class="min-w-0">
-            <div class="text-[10px] font-extrabold uppercase tracking-wider text-ios-greenDark">Hai bisogno di copie saggio o info?</div>
-            <div id="detail-agent-name" class="text-xs font-black text-ios-ink truncate">Rappresentante</div>
-          </div>
-          <button type="button" onclick="openAgentContactModal(true)" class="bg-ios-green hover:bg-ios-greenDark text-white font-extrabold text-xs px-3.5 py-2.5 rounded-xl shrink-0">
-            Chiama il tuo rappresentante
-          </button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- =======================================================================
-5. MODALI (CATALOGO, ELIMINA CATALOGO, ORDINE COPIE, CONTATTO, PRODOTTO + CAROSELLO, AGENTE, CSV, RECUPERO PWD)
-  ======================================================================== -->
-  <!-- Modale Crea / Rinomina Catalogo -->
-  <div id="modal-catalog-form" class="hidden fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4">
-    <form onsubmit="saveAgencyCatalogModal(event)" class="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-3">
-      <div class="flex items-center justify-between">
-        <h3 id="modal-catalog-heading" class="text-base font-black text-ios-ink">Nuovo Catalogo</h3>
-        <button type="button" onclick="closeModal('modal-catalog-form')" class="text-ios-muted font-bold text-sm px-2 py-1">Chiudi</button>
-      </div>
-      <input type="hidden" id="modal-catalog-mode" value="create" />
-      <div>
-        <label for="modal-catalog-title-input" class="block text-xs font-bold text-ios-ink mb-1">Titolo Catalogo *</label>
-        <input id="modal-catalog-title-input" type="text" required placeholder="Es. Catalogo Primaria & Vacanze 2026" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5 focus:outline-none focus:border-ios-blue" />
-      </div>
-      <button type="submit" class="w-full bg-ios-blue text-white font-extrabold text-sm py-3 rounded-2xl">
-        Salva Catalogo
-      </button>
-    </form>
-  </div>
-
-  <!-- Modale Conferma Eliminazione Catalogo ("Sei sicuro di voler cancellare?" Sì / No) -->
-  <div id="modal-catalog-delete-confirm" class="hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-    <div class="bg-white w-full max-w-sm rounded-3xl p-5 space-y-4 text-center shadow-xl">
-      <div class="w-12 h-12 rounded-2xl bg-red-50 text-ios-red flex items-center justify-center mx-auto">
-        <i data-lucide="alert-triangle" class="w-6 h-6"></i>
-      </div>
-      <div class="space-y-1">
-        <h3 class="text-base font-black text-ios-ink">Sei sicuro di voler cancellare?</h3>
-        <p id="delete-catalog-target-name" class="text-xs text-ios-muted">Questa operazione eliminerà definitivamente il catalogo selezionato e tutti i suoi prodotti.</p>
-      </div>
-      <div class="grid grid-cols-2 gap-2.5 pt-1">
-        <button type="button" onclick="closeModal('modal-catalog-delete-confirm')" class="py-2.5 rounded-2xl bg-ios-bg hover:bg-slate-200 text-ios-ink font-extrabold text-xs border border-ios-hairline">
-          No
-        </button>
-        <button type="button" onclick="confirmDeleteCurrentCatalog()" class="py-2.5 rounded-2xl bg-ios-red hover:opacity-95 text-white font-extrabold text-xs">
-          Sì
-        </button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Modale Recupero Password -->
-  <div id="modal-password-recovery" class="hidden fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4">
-    <form onsubmit="handlePasswordRecoverySubmit(event)" class="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-3">
-      <div class="flex items-center justify-between">
-        <h3 class="text-base font-black text-ios-ink">Recupero Password</h3>
-        <button type="button" onclick="closeModal('modal-password-recovery')" class="text-ios-muted font-bold text-sm px-2 py-1">Chiudi</button>
-      </div>
-      <p class="text-[11px] text-ios-muted">Inserisci l'indirizzo email del tuo account (Agenzia Admin, Agente o Magazzino) per ricevere il link di reimpostazione password.</p>
-      <div>
-        <label class="block text-xs font-bold text-ios-ink mb-1">Email Account *</label>
-        <input id="rec-email" type="email" required placeholder="nome@agenzia.it" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-      </div>
-      <input id="rec-new-password" type="hidden" />
-      <button type="submit" class="w-full bg-ios-blue text-white font-extrabold text-sm py-3 rounded-2xl">
-        Invia Link di Ripristino
-      </button>
-    </form>
-  </div>
-
-  <!-- Modale Richiesta Copie / Ordine -->
-  <div id="modal-order-request" class="hidden fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4">
-    <form onsubmit="submitOrderRequest(event)" class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 space-y-3 max-h-[90dvh] overflow-y-auto">
-      <div class="flex items-center justify-between">
-        <h3 class="text-base font-black text-ios-ink">Comunica Copie / Richiedi</h3>
-        <button type="button" onclick="closeModal('modal-order-request')" class="text-ios-muted font-bold text-sm px-2 py-1">Chiudi</button>
-      </div>
-      <div class="flex items-center gap-3 bg-ios-bg p-3 rounded-2xl border border-ios-sep">
-        <img id="order-modal-cover" src="" alt="Copertina" class="w-12 h-16 object-cover rounded-lg border border-ios-hairline shrink-0" />
-        <div class="min-w-0 flex-1">
-          <div id="order-modal-title" class="text-xs font-black text-ios-ink truncate"></div>
-          <div id="order-modal-isbn" class="text-[11px] font-mono text-ios-muted"></div>
-          <label class="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-bold text-ios-blue cursor-pointer">
-            <i data-lucide="camera" class="w-3.5 h-3.5"></i>
-            <span>Scatta o allega foto copertina</span>
-            <input id="order-photo-input" type="file" accept="image/*" capture="environment" onchange="handleOrderPhotoSelect(event)" class="hidden" />
-          </label>
-        </div>
-      </div>
-      <div class="grid grid-cols-2 gap-2.5">
-        <div>
-          <label class="block text-xs font-bold text-ios-ink mb-1">Numero Copie *</label>
-          <input id="order-qty" type="number" min="1" value="1" required class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-ios-ink mb-1">Comune *</label>
-          <input id="order-comune" type="text" required placeholder="Es. Macerata" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-        </div>
-      </div>
-      <div>
-        <label class="block text-xs font-bold text-ios-ink mb-1">Nome e Cognome / Cliente *</label>
-        <input id="order-teacher" type="text" required placeholder="Es. Prof.ssa Anna Conti" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-      </div>
-      <div>
-        <label class="block text-xs font-bold text-ios-ink mb-1">Scuola / Recapito (Telefono o Email) *</label>
-        <input id="order-school" type="text" required placeholder="Es. IC Fermi o nome@scuola.it / 333..." class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-      </div>
-      <div>
-        <label class="block text-xs font-bold text-ios-ink mb-1">Note opzionali</label>
-        <input id="order-notes" type="text" placeholder="Es. Consegna entro venerdì o dettagli aggiuntivi" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-      </div>
-      <button type="submit" class="w-full bg-ios-orange text-white font-extrabold text-sm py-3 rounded-2xl">
-        Invia Richiesta all'Agenzia
-      </button>
-    </form>
-  </div>
-
-  <!-- Modale Contatto Agente -->
-  <div id="modal-agent-contact" class="hidden fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4">
-    <div class="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-3">
-      <div class="flex items-center justify-between">
-        <h3 class="text-base font-black text-ios-ink">Contatta il Rappresentante</h3>
-        <button type="button" onclick="closeModal('modal-agent-contact')" class="text-ios-muted font-bold text-sm px-2 py-1">Chiudi</button>
-      </div>
-      <div class="bg-ios-bg rounded-2xl p-3 border border-ios-sep">
-        <div id="contact-agent-name" class="text-sm font-black text-ios-ink"></div>
-        <div id="contact-agent-zones" class="text-[11px] text-ios-muted mt-0.5"></div>
-      </div>
-      <div id="contact-agent-actions" class="grid grid-cols-1 gap-2"></div>
-    </div>
-  </div>
-
-  <!-- Modale Prodotto Back-End -->
-  <div id="modal-be-product" class="hidden fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4">
-    <form onsubmit="saveBackendProduct(event)" class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 space-y-3 max-h-[92dvh] overflow-y-auto">
-      <div class="flex items-center justify-between">
-        <h3 id="modal-be-product-title" class="text-base font-black text-ios-ink">Nuovo Prodotto</h3>
-        <button type="button" onclick="closeModal('modal-be-product')" class="text-ios-muted font-bold text-sm px-2 py-1">Chiudi</button>
-      </div>
-      <input type="hidden" id="be-prod-id" />
-
-      <div class="grid grid-cols-2 gap-2.5">
-        <div>
-          <label class="block text-xs font-bold text-ios-ink mb-1">ISBN *</label>
-          <input id="be-prod-isbn" type="text" required class="w-full text-xs font-mono bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-ios-ink mb-1">Marchio *</label>
-          <input id="be-prod-brand" type="text" required placeholder="Es. ELi" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-        </div>
-      </div>
-
-      <div>
-        <label class="block text-xs font-bold text-ios-ink mb-1">Titolo *</label>
-        <input id="be-prod-title" type="text" required class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-      </div>
-
-      <div class="grid grid-cols-2 gap-2.5">
-        <div>
-          <label for="be-prod-sector" class="block text-xs font-bold text-ios-ink mb-1">Categoria di Settore *</label>
-          <select id="be-prod-sector" required class="w-full text-xs font-semibold bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5 focus:outline-none focus:border-ios-blue"></select>
-        </div>
-        <div>
-          <label for="be-prod-type" class="block text-xs font-bold text-ios-ink mb-1">Tipologia di Prodotto *</label>
-          <select id="be-prod-type" required class="w-full text-xs font-semibold bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5 focus:outline-none focus:border-ios-blue"></select>
-        </div>
-      </div>
-
-      <div class="grid grid-cols-2 gap-2.5">
-        <div>
-          <label class="block text-xs font-bold text-ios-ink mb-1">Classi</label>
-          <input id="be-prod-classes" type="text" placeholder="Es. Classi 1-2-3" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-ios-ink mb-1">Autori</label>
-          <input id="be-prod-authors" type="text" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-        </div>
-      </div>
-
-      <!-- Drag & Drop Immagini + Carosello -->
-      <div class="space-y-2">
-        <div class="flex items-center justify-between">
-          <label class="block text-xs font-bold text-ios-ink">Copertine &amp; Carosello Prodotto</label>
-          <span class="text-[10px] font-bold text-ios-muted">La #1 è la copertina principale</span>
-        </div>
-
-        <div
-          id="prod-dropzone"
-          ondragover="handleProdDropzoneDragOver(event)"
-          ondragleave="handleProdDropzoneDragLeave(event)"
-          ondrop="handleProdDropzoneDrop(event)"
-          onclick="document.getElementById('prod-file-input').click()"
-          class="cursor-pointer border-2 border-dashed border-ios-hairline hover:border-ios-blue rounded-2xl p-4 text-center bg-ios-bg transition space-y-1"
-        >
-          <i data-lucide="image-plus" class="w-6 h-6 text-ios-blue mx-auto"></i>
-          <div class="text-xs font-extrabold text-ios-ink">Trascina qui le immagini copertina (Drag &amp; Drop)</div>
-          <div class="text-[11px] text-ios-muted">oppure tocca per selezionare più file dal dispositivo (JPG, PNG, WebP)</div>
-          <input id="prod-file-input" type="file" accept="image/*" multiple onchange="handleProdFileInputChange(event)" class="hidden" />
-        </div>
-
-        <div class="flex items-center gap-1.5">
-          <input id="be-prod-url-add" type="url" placeholder="Oppure incolla URL immagine https://..." class="flex-1 text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2" />
-          <button type="button" onclick="addProductCoverFromUrl()" class="bg-ios-bg hover:bg-slate-200 text-ios-ink font-bold text-xs px-3 py-2 rounded-xl border border-ios-hairline shrink-0">
-            + URL
-          </button>
-        </div>
-
-        <div id="be-prod-carousel-editor" class="hidden bg-ios-bg rounded-2xl border border-ios-sep p-3 space-y-2.5">
-          <div class="relative flex items-center justify-center bg-white rounded-xl p-3 border border-ios-sep">
-            <button type="button" onclick="stepEditorCarousel(-1)" class="absolute left-2 w-7 h-7 rounded-full bg-ios-bg border border-ios-hairline flex items-center justify-center">
-              <i data-lucide="chevron-left" class="w-4 h-4"></i>
-            </button>
-            <img id="editor-carousel-preview-img" src="" alt="Anteprima carosello" class="h-36 w-auto object-contain rounded-lg book-shadow" />
-            <button type="button" onclick="stepEditorCarousel(1)" class="absolute right-2 w-7 h-7 rounded-full bg-ios-bg border border-ios-hairline flex items-center justify-center">
-              <i data-lucide="chevron-right" class="w-4 h-4"></i>
-            </button>
-          </div>
-          <div id="editor-carousel-thumbs" class="grid grid-cols-2 sm:grid-cols-3 gap-2"></div>
-        </div>
-      </div>
-
-      <div>
-        <label class="block text-xs font-bold text-ios-ink mb-1">Descrizione</label>
-        <textarea id="be-prod-desc" rows="2" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2"></textarea>
-      </div>
-
-      <div class="bg-ios-bg rounded-2xl border border-ios-sep p-3 space-y-2">
-        <label class="flex items-center gap-2 cursor-pointer select-none text-xs font-bold text-ios-ink">
-          <input id="be-prod-is-public" type="checkbox" checked class="w-4 h-4 rounded accent-ios-blue" />
-          <span>Visibile nella condivisione pubblica (?p= e ?c=)</span>
-        </label>
-        <label class="flex items-center gap-2 cursor-pointer select-none text-xs font-bold text-ios-ink">
-          <input id="be-prod-allow-public-copies" type="checkbox" class="w-4 h-4 rounded accent-ios-orange" />
-          <span>Consenti comunicazione copie da link pubblico</span>
-        </label>
-      </div>
-
-      <button type="submit" class="w-full bg-ios-blue text-white font-extrabold text-sm py-3 rounded-2xl">Salva Prodotto</button>
-    </form>
-  </div>
-
-  <!-- Modale Agente Back-End -->
-  <div id="modal-be-agent" class="hidden fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4">
-    <form onsubmit="saveBackendAgent(event)" class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 space-y-3 max-h-[90dvh] overflow-y-auto">
-      <div class="flex items-center justify-between">
-        <h3 id="modal-be-agent-title" class="text-base font-black text-ios-ink">Nuovo Agente</h3>
-        <button type="button" onclick="closeModal('modal-be-agent')" class="text-ios-muted font-bold text-sm px-2 py-1">Chiudi</button>
-      </div>
-      <input type="hidden" id="be-agent-id" />
-      <div class="grid grid-cols-2 gap-2.5">
-        <div>
-          <label class="block text-xs font-bold text-ios-ink mb-1">Nome e Cognome *</label>
-          <input id="be-agent-name" type="text" required class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-ios-ink mb-1">Password Accesso *</label>
-          <input id="be-agent-password" type="text" required value="agente123" class="w-full text-xs font-mono bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-        </div>
-      </div>
-      <div class="grid grid-cols-3 gap-2">
-        <div>
-          <label class="block text-xs font-bold text-ios-ink mb-1">Telefono</label>
-          <input id="be-agent-phone" type="text" placeholder="+39 333..." class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-ios-ink mb-1">WhatsApp</label>
-          <input id="be-agent-wa" type="text" placeholder="+39 333..." class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-        </div>
-        <div>
-          <label class="block text-xs font-bold text-ios-ink mb-1">Email *</label>
-          <input id="be-agent-email" type="email" required class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-        </div>
-      </div>
-      <div>
-        <label class="block text-xs font-bold text-ios-ink mb-1">Marchi assegnati (separati da virgola)</label>
-        <input id="be-agent-brands" type="text" placeholder="Es. ELi, La Spiga" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-      </div>
-      <div>
-        <label class="block text-xs font-bold text-ios-ink mb-1">Categorie di Settore assegnate (separate da virgola)</label>
-        <input id="be-agent-categories" type="text" placeholder="Es. Primaria, SS1, SS2, Università" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-      </div>
-      <div>
-        <label class="block text-xs font-bold text-ios-ink mb-1">Zone / Codici Meccanografici (separati da virgola)</label>
-        <input id="be-agent-zones" type="text" placeholder="Es. MCIC81200X, Macerata Nord" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
-      </div>
-      <button type="submit" class="w-full bg-ios-blue text-white font-extrabold text-sm py-3 rounded-2xl">Salva Agente</button>
-    </form>
-  </div>
-
-  <!-- Modale Import/Export CSV con Caricamento File .CSV da Dispositivo -->
-  <div id="modal-be-csv" class="hidden fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4">
-    <div class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 space-y-3 max-h-[90dvh] overflow-y-auto">
-      <div class="flex items-center justify-between">
-        <h3 id="modal-csv-title" class="text-base font-black text-ios-ink">Importa / Esporta CSV</h3>
-        <button type="button" onclick="closeModal('modal-be-csv')" class="text-ios-muted font-bold text-sm px-2 py-1">Chiudi</button>
-      </div>
-      <p id="modal-csv-hint" class="text-[11px] text-ios-muted"></p>
-
-      <div
-        id="csv-file-dropzone"
-        ondragover="handleCsvDropzoneDragOver(event)"
-        ondragleave="handleCsvDropzoneDragLeave(event)"
-        ondrop="handleCsvDropzoneDrop(event)"
-        onclick="document.getElementById('modal-csv-file-input').click()"
-        class="cursor-pointer border-2 border-dashed border-ios-hairline hover:border-ios-blue rounded-2xl p-3.5 text-center bg-ios-bg transition space-y-1"
-      >
-        <div class="flex items-center justify-center gap-2 text-ios-blue font-extrabold text-xs">
-          <i data-lucide="upload-cloud" class="w-4 h-4"></i>
-          <span>Carica file .CSV dal dispositivo (o trascina qui)</span>
-        </div>
-        <div id="modal-csv-filename" class="text-[11px] text-ios-muted">Nessun file selezionato • Puoi anche incollare o modificare il testo qui sotto</div>
-        <input id="modal-csv-file-input" type="file" accept=".csv,text/csv" onchange="handleCsvFileUpload(event)" class="hidden" />
-      </div>
-
-      <textarea id="modal-csv-textarea" rows="6" class="w-full text-[11px] font-mono bg-ios-bg border border-ios-hairline rounded-2xl p-3"></textarea>
-      <div class="flex items-center justify-end gap-2">
-        <button type="button" onclick="exportCurrentCsvModal()" class="bg-ios-bg text-ios-ink font-bold text-xs px-3.5 py-2.5 rounded-xl border border-ios-hairline">Esporta CSV</button>
-        <button type="button" onclick="importCurrentCsvModal()" class="bg-ios-blue text-white font-bold text-xs px-4 py-2.5 rounded-xl">Importa Dati</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Toast Notifica -->
-  <div id="toast-box" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-50 bg-ios-ink text-white text-xs font-bold px-4 py-2.5 rounded-full shadow-lg text-center max-w-[90vw]"></div>
-
-  <!-- SDK ufficiale Supabase JS v2 + Moduli esterni (ordine obbligatorio) -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="js/supabase-client.js"></script>
-  <script src="js/tracking.js"></script>
-  <script src="js/auth.js"></script>
-  <script src="js/backend.js"></script>
-  <script src="js/catalog.js"></script>
-  <script src="js/app.js"></script>
-  <script src="js/staff-accounts.js"></script>
-</body>
-</html>
+  if (window.lucide?.createIcons) window.lucide.createIcons();
+});
