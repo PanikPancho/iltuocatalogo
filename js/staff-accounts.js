@@ -1,112 +1,72 @@
 // ============================================================================
-// CONFIGURAZIONE CLIENT SUPABASE – EDUCALOGO B2B 2026 (SOLO CHIAVE PUBBLICA)
+// GESTIONE ACCOUNT STAFF (AGENTI & MAGAZZINO) TRAMITE EDGE FUNCTION + PROFILES
+// Dipendenze: js/supabase-client.js, js/auth.js, js/backend.js
 // ============================================================================
-(function () {
-  const SUPABASE_URL = 'https://ihqoubopflylalkdrllv.supabase.co';
-  const SUPABASE_ANON_KEY = 'sb_publishable_Jl4QEtIGe3WeSrZNzAaG4w_o_Zp1JdB';
 
-  window.SUPABASE_URL = SUPABASE_URL;
-  window.SUPABASE_ANON_KEY = SUPABASE_ANON_KEY;
-
-  let clientInstance = null;
-
-  function createClientIfAvailable() {
-    if (clientInstance) return clientInstance;
-    if (window.sbClient) {
-      clientInstance = window.sbClient;
-      return clientInstance;
-    }
-
-    const sdk = window.supabase;
-    if (!sdk || typeof sdk.createClient !== 'function') {
-      return null;
-    }
-
-    clientInstance = sdk.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-        detectSessionInUrl: true
-      }
-    });
-
-    window.sbClient = clientInstance;
-    return clientInstance;
+async function saveStaffAccountViaEdgeFunction(staffPayload) {
+  if (typeof invokeCreateStaffUserEdgeFunction !== 'function') {
+    throw new Error('Funzione Edge create-staff-user non disponibile.');
   }
 
-  function getSupabaseClient() {
-    const sb = createClientIfAvailable();
-    if (!sb) {
-      throw new Error('SDK Supabase non caricato o configurazione mancante in js/supabase-client.js.');
-    }
-    return sb;
+  var ag = typeof getCurrentAgency === 'function' ? getCurrentAgency() : null;
+  var role = staffPayload.role === 'warehouse' ? 'warehouse' : 'agent';
+  var payload = {
+    agency_id: staffPayload.agency_id || (ag && ag.id) || null,
+    role: role,
+    full_name: String(staffPayload.full_name || '').trim(),
+    email: String(staffPayload.email || '').trim().toLowerCase(),
+    is_active: staffPayload.is_active !== false,
+    avatar_url: staffPayload.avatar_url ? String(staffPayload.avatar_url).trim() : null,
+    phone: staffPayload.phone ? String(staffPayload.phone).trim() : null,
+    whatsapp: staffPayload.whatsapp ? String(staffPayload.whatsapp).trim() : null,
+    catalog_ids: Array.isArray(staffPayload.catalog_ids) ? staffPayload.catalog_ids : [],
+    brand_ids: Array.isArray(staffPayload.brand_ids) ? staffPayload.brand_ids : [],
+    sectors: Array.isArray(staffPayload.sectors) ? staffPayload.sectors : []
+  };
+
+  if (staffPayload.id) {
+    payload.id = staffPayload.id;
+    payload.mode = 'update';
+  }
+  if (staffPayload.password && String(staffPayload.password).trim().length >= 6) {
+    payload.password = String(staffPayload.password).trim();
   }
 
-  function extractErrorMessage(err) {
-    if (!err) return '';
-    if (typeof err === 'string') return err;
-    if (err.context && typeof err.context.json === 'function') {
-      return err.message || '';
-    }
-    return err.message || err.error_description || err.details || '';
+  return await invokeCreateStaffUserEdgeFunction(payload);
+}
+
+async function setStaffAccountActiveState(profileId, isActive) {
+  if (!profileId) throw new Error('ID profilo staff non valido.');
+  if (typeof updateTeamMemberProfile !== 'function') {
+    throw new Error('Funzione aggiornamento profilo non disponibile.');
   }
+  return await updateTeamMemberProfile(profileId, { is_active: Boolean(isActive) });
+}
 
-  function mapSupabaseErrorToItalian(err) {
-    if (!err) return 'Si è verificato un errore imprevisto.';
-    const raw = extractErrorMessage(err);
-    const msg = raw.toLowerCase();
-
-    if (msg.includes('invalid login credentials') || msg.includes('invalid_credentials')) {
-      return 'Email o password non corretti.';
-    }
-    if (msg.includes('email not confirmed')) {
-      return 'Conferma il tuo indirizzo email tramite il link ricevuto prima di accedere.';
-    }
-    if (msg.includes('user already registered') || msg.includes('already exists')) {
-      return 'Questo indirizzo email è già registrato.';
-    }
-    if (msg.includes('password should be at least')) {
-      return 'La password non rispetta i requisiti minimi di sicurezza.';
-    }
-    if (msg.includes('row-level security') || msg.includes('permission denied') || msg.includes('42501')) {
-      return 'Operazione non consentita dai permessi di sicurezza (RLS) su Supabase.';
-    }
-    if (msg.includes('duplicate key') || msg.includes('23505')) {
-      return 'Esiste già un record con questi dati univoci.';
-    }
-    if (msg.includes('foreign key') || msg.includes('23503')) {
-      return 'Impossibile completare l’operazione: dato collegato mancante o non valido.';
-    }
-    if (msg.includes('functionsfetcherror') || msg.includes('edge function')) {
-      return 'Errore di comunicazione con la Edge Function su Supabase.';
-    }
-    if (msg.includes('network') || msg.includes('failed to fetch')) {
-      return 'Errore di rete durante la comunicazione con Supabase.';
-    }
-
-    return raw || 'Errore durante l’operazione su Supabase.';
-  }
-
-  async function runGuardedAction(btn, fn, loadingLabel) {
-    const originalText = btn ? btn.textContent : '';
-    if (btn) {
-      btn.disabled = true;
-      if (loadingLabel) btn.textContent = loadingLabel;
-    }
-    try {
-      return await fn();
-    } finally {
-      if (btn) {
-        btn.disabled = false;
-        if (loadingLabel && originalText) btn.textContent = originalText;
+function promptDeleteStaffAccount(profileId, label) {
+  if (!profileId) return;
+  openGenericDeleteModal(
+    'Sei sicuro di voler cancellare/disattivare "' + (label || 'questo account staff') + '"?',
+    async function () {
+      try {
+        await setStaffAccountActiveState(profileId, false);
+        if (typeof syncWorkspaceIntoAppState === 'function') {
+          await syncWorkspaceIntoAppState();
+        }
+        if (typeof renderBackendAgentsTab === 'function') {
+          renderBackendAgentsTab();
+        }
+        if (typeof renderBackendSettings === 'function') {
+          renderBackendSettings();
+        }
+        showToast('Account staff disattivato');
+      } catch (err) {
+        showToast((err && err.message) || 'Errore durante l’operazione');
       }
     }
-  }
+  );
+}
 
-  createClientIfAvailable();
-
-  window.getSupabaseClient = getSupabaseClient;
-  window.mapSupabaseErrorToItalian = mapSupabaseErrorToItalian;
-  window.translateSupabaseError = mapSupabaseErrorToItalian;
-  window.runGuardedAction = runGuardedAction;
-})();
+window.saveStaffAccountViaEdgeFunction = saveStaffAccountViaEdgeFunction;
+window.setStaffAccountActiveState = setStaffAccountActiveState;
+window.promptDeleteStaffAccount = promptDeleteStaffAccount;
