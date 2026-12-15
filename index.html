@@ -1,19 +1,4 @@
-Ecco l'elenco dei file HTML/JS coinvolti, cosa aggiorno in ciascuno e **il primo file completo (`index.html`)** — generiamo un codice per volta come richiesto.
 
-### File coinvolti e sintesi aggiornamenti
-
-* **`index.html`**: aggiunge campi telefono/WhatsApp in registrazione/profilo agenzia, magazzino e agenti; rimuove il campo testo ridondante "Nome Marchio" nel prodotto lasciando la select dall'archivio (più creazione rapida marchio); aggiunge i 2 link esterni nella scheda prodotto (configurabili e visibili nel dettaglio); aggiunge la modale generica di conferma eliminazione (`#modal-confirm-delete`) e include `js/staff-accounts.js`.
-* **`js/backend.js`**: invia payload completo (`id`, `mode`, `agency_id`, `role`, `full_name`, `email`, `is_active`, `avatar_url`, `phone`, `whatsapp`, `catalog_ids`, `brand_ids`, `sectors`, e `password` solo se >= 6 caratteri) a `create-staff-user`, estrae `data.error` in caso di errore, gestisce normalizzazione/duplicati `agency_brands` (`uq_agency_brands_agency_lower_name`), legge/scrive `description` come colonna su `products` preservando `images_json` (copertine, ISBN, meta, link esterni) e usa la modale di conferma per prodotto, agente e magazzino.
-* **`js/catalog.js`**: applica il filtro combinato sul perimetro agente (`brand_ids`/`brands`, settori, tipologie) sia per l'agente loggato sia per il link pubblico con agente (`get_public_catalog_share` / `submit_public_copy_request`), deduplica case-insensitive i marchi/pillole (risolvendo doppioni tipo `Cetem` / `CETEM`), espone i recapiti (`phone`, `whatsapp`, `avatar_url`) e renderizza i 2 pulsanti link esterni nel dettaglio prodotto.
-
-
-* **`js/app.js`**, **`js/auth.js`**, **`js/staff-accounts.js`**, **`js/supabase-client.js`**, **`js/tracking.js`**: allineano mappatura profili/agenzia/prodotti (`description`, `phone`, `whatsapp`, `avatar_url`, `brand_ids`, `sectors`), gestione errori Edge Function e parametri URL del catalogo condiviso.
-
----
-
-### 1. `index.html`
-
-```html
 <!DOCTYPE html>
 <html lang="it">
 <head>
