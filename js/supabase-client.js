@@ -48,7 +48,6 @@
     const { data: { user }, error: authErr } = await sb.auth.getUser();
     if (authErr || !user) return null;
 
-    // Evita chiamate concorrenti sovrapposte sullo stesso utente
     if (syncInFlight) {
       return await syncInFlight;
     }
@@ -57,24 +56,27 @@
       try {
         const { data: profile, error: readErr } = await sb
           .from('profiles')
-          .select('id, role, agency_id, is_active, email, full_name')
+          .select('id, role, agency_id, is_active, email, full_name, phone, whatsapp, avatar_url')
           .eq('id', user.id)
           .maybeSingle();
 
         if (readErr) throw readErr;
+
+        const metaPhone = user.user_metadata?.admin_phone || user.user_metadata?.phone || null;
 
         if (profile) {
           const updates = {};
           if (profile.is_active !== true) updates.is_active = true;
           if (agencyId && !profile.agency_id) updates.agency_id = agencyId;
           if (!profile.role && desiredRole) updates.role = desiredRole;
+          if (!profile.phone && metaPhone) updates.phone = metaPhone;
 
           if (Object.keys(updates).length > 0) {
             const { data: updated, error: updErr } = await sb
               .from('profiles')
               .update(updates)
               .eq('id', user.id)
-              .select()
+              .select('id, role, agency_id, is_active, email, full_name, phone, whatsapp, avatar_url')
               .single();
             if (updErr) throw updErr;
             return updated;
@@ -87,6 +89,7 @@
           email: (user.email || '').toLowerCase(),
           full_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'Agenzia',
           role: user.user_metadata?.role || desiredRole,
+          phone: metaPhone,
           is_active: true
         };
         if (agencyId) {
@@ -96,7 +99,7 @@
         const { data: inserted, error: insErr } = await sb
           .from('profiles')
           .insert(newProfile)
-          .select()
+          .select('id, role, agency_id, is_active, email, full_name, phone, whatsapp, avatar_url')
           .single();
 
         if (insErr) throw insErr;
@@ -128,6 +131,9 @@
     }
     if (msg.includes('row-level security') || msg.includes('permission denied') || msg.includes('42501')) {
       return 'Operazione non consentita dai permessi di sicurezza (RLS) su Supabase.';
+    }
+    if (msg.includes('uq_agency_brands_agency_lower_name')) {
+      return 'Esiste già un marchio con questo nome (confronto maiuscole/minuscole).';
     }
     if (msg.includes('duplicate key') || msg.includes('23505')) {
       return 'Esiste già un record con questi dati univoci.';
