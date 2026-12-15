@@ -3,8 +3,8 @@
 // Dipendenze: js/supabase-client.js
 // ============================================================================
 (function () {
-  const TRACKING_COOLDOWN_MS = 10000; // Anti-spam: 10 secondi per la stessa risorsa
-  const recentTrackedEvents = new Map();
+  var TRACKING_COOLDOWN_MS = 10000;
+  var recentTrackedEvents = new Map();
 
   function resolveSupabaseClient() {
     if (window.sbClient) return window.sbClient;
@@ -19,164 +19,171 @@
   }
 
   function canRegisterTrackingEvent(dedupKey) {
-    const now = Date.now();
-    const lastTimestamp = recentTrackedEvents.get(dedupKey) || 0;
+    var now = Date.now();
+    var lastTimestamp = recentTrackedEvents.get(dedupKey) || 0;
     if (now - lastTimestamp < TRACKING_COOLDOWN_MS) return false;
     recentTrackedEvents.set(dedupKey, now);
     return true;
   }
 
   async function resolveCurrentUserId(sb) {
-    if (window.currentAuthContext?.user?.id) {
+    if (window.currentAuthContext && window.currentAuthContext.user && window.currentAuthContext.user.id) {
       return window.currentAuthContext.user.id;
     }
-    if (!sb?.auth?.getSession) return null;
+    if (!sb || !sb.auth || typeof sb.auth.getSession !== 'function') return null;
     try {
-      const { data } = await sb.auth.getSession();
-      return data?.session?.user?.id || null;
+      var res = await sb.auth.getSession();
+      return (res && res.data && res.data.session && res.data.session.user && res.data.session.user.id) || null;
     } catch (_) {
       return null;
     }
   }
 
+  function sanitizeTelHref(phoneNumber) {
+    var raw = String(phoneNumber || '').trim();
+    if (!raw) return '';
+    var hasPlus = raw.indexOf('+') === 0;
+    var digits = raw.replace(/[^\d]/g, '');
+    if (!digits) return '';
+    return 'tel:' + (hasPlus ? '+' : '') + digits;
+  }
+
   /**
    * Salva un evento in public.system_logs (supporta sia utenti loggati sia visitatori anonimi).
-   * @param {Object} params
-   * @param {'catalog_shared'|'product_shared'|'phone_contact'} params.eventType
-   * @param {string} params.agencyId
-   * @param {string|null} [params.catalogId]
-   * @param {string|null} [params.productId]
-   * @param {string|null} [params.agentId]
    */
-  async function trackPlatformEvent({
-    eventType,
-    agencyId,
-    catalogId = null,
-    productId = null,
-    agentId = null
-  }) {
-    const sb = resolveSupabaseClient();
+  async function trackPlatformEvent(params) {
+    var opts = params || {};
+    var eventType = opts.eventType;
+    var agencyId = opts.agencyId;
+    var catalogId = opts.catalogId || null;
+    var productId = opts.productId || null;
+    var agentId = opts.agentId || null;
+
+    var sb = resolveSupabaseClient();
     if (!sb || !agencyId || !eventType) return;
 
-    const dedupKey = `${eventType}:${agencyId}:${catalogId || ''}:${productId || ''}:${agentId || ''}`;
+    var dedupKey = [eventType, agencyId, catalogId || '', productId || '', agentId || ''].join(':');
     if (!canRegisterTrackingEvent(dedupKey)) return;
 
-    const currentUserId = await resolveCurrentUserId(sb);
+    var currentUserId = await resolveCurrentUserId(sb);
 
-    const payload = {
+    var payload = {
       agency_id: agencyId,
       user_id: currentUserId,
       level: 'info',
       event_type: eventType,
       message: JSON.stringify({
-        catalog_id: catalogId || null,
-        product_id: productId || null,
-        agent_id: agentId || null,
+        catalog_id: catalogId,
+        product_id: productId,
+        agent_id: agentId,
         anonymous: !currentUserId
       }),
       resolved: true
     };
 
     try {
-      const { error } = await sb.from('system_logs').insert(payload);
-      if (error) {
-        console.warn('[Tracking] Evento non registrato su system_logs:', error.message);
+      var res = await sb.from('system_logs').insert(payload);
+      if (res && res.error) {
+        console.warn('[Tracking] Evento non registrato su system_logs:', res.error.message);
       }
     } catch (err) {
       console.warn('[Tracking] Errore di rete:', err);
     }
   }
 
-  /**
-   * Condivide un catalogo e registra l'evento (anche da link pubblico/anonimo).
-   */
-  async function shareAndTrackCatalog({
-    agencyId,
-    catalogId = null,
-    agentId = null,
-    title = 'Catalogo',
-    url = window.location.href
-  }) {
+  async function shareAndTrackCatalog(params) {
+    var opts = params || {};
+    var agencyId = opts.agencyId;
+    var catalogId = opts.catalogId || null;
+    var agentId = opts.agentId || null;
+    var title = opts.title || 'Catalogo';
+    var url = opts.url || window.location.href;
+
     trackPlatformEvent({
       eventType: 'catalog_shared',
-      agencyId,
-      catalogId,
-      agentId
+      agencyId: agencyId,
+      catalogId: catalogId,
+      agentId: agentId
     });
 
     if (navigator.share) {
       try {
-        await navigator.share({ title, text: title, url });
+        await navigator.share({ title: title, text: title, url: url });
         return;
       } catch (err) {
         if (err && err.name === 'AbortError') return;
       }
     }
 
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(url).catch(() => {});
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(url).catch(function () {});
     }
     if (typeof window.showToast === 'function') {
       window.showToast('Link catalogo copiato per la condivisione');
     }
   }
 
-  /**
-   * Condivide una singola scheda prodotto e registra l'evento.
-   */
-  async function shareAndTrackProduct({
-    agencyId,
-    catalogId = null,
-    productId,
-    agentId = null,
-    title = 'Scheda Prodotto',
-    url = window.location.href
-  }) {
+  async function shareAndTrackProduct(params) {
+    var opts = params || {};
+    var agencyId = opts.agencyId;
+    var catalogId = opts.catalogId || null;
+    var productId = opts.productId;
+    var agentId = opts.agentId || null;
+    var title = opts.title || 'Scheda Prodotto';
+    var url = opts.url || window.location.href;
+
     trackPlatformEvent({
       eventType: 'product_shared',
-      agencyId,
-      catalogId,
-      productId,
-      agentId
+      agencyId: agencyId,
+      catalogId: catalogId,
+      productId: productId,
+      agentId: agentId
     });
 
     if (navigator.share) {
       try {
-        await navigator.share({ title, text: title, url });
+        await navigator.share({ title: title, text: title, url: url });
         return;
       } catch (err) {
         if (err && err.name === 'AbortError') return;
       }
     }
 
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(url).catch(() => {});
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(url).catch(function () {});
     }
     if (typeof window.showToast === 'function') {
       window.showToast('Link prodotto copiato per la condivisione');
     }
   }
 
-  /**
-   * Registra un contatto telefonico lato agenzia/agente prima di aprire tel:.
-   */
-  function trackAgencyPhoneContact({ agencyId, agentId = null, phoneNumber = '' }) {
-    trackPlatformEvent({
+  async function trackAgencyPhoneContact(params) {
+    var opts = params || {};
+    var agencyId = opts.agencyId;
+    var agentId = opts.agentId || null;
+    var phoneNumber = opts.phoneNumber || '';
+    var telHref = sanitizeTelHref(phoneNumber);
+
+    var logPromise = trackPlatformEvent({
       eventType: 'phone_contact',
-      agencyId,
-      agentId
+      agencyId: agencyId,
+      agentId: agentId
     });
 
-    if (phoneNumber) {
-      window.location.href = `tel:${String(phoneNumber).replace(/\s+/g, '')}`;
+    if (telHref) {
+      await Promise.race([
+        logPromise,
+        new Promise(function (resolve) { setTimeout(resolve, 400); })
+      ]);
+      window.location.href = telHref;
     }
   }
 
   window.trackingModule = {
-    trackPlatformEvent,
-    shareAndTrackCatalog,
-    shareAndTrackProduct,
-    trackAgencyPhoneContact
+    trackPlatformEvent: trackPlatformEvent,
+    shareAndTrackCatalog: shareAndTrackCatalog,
+    shareAndTrackProduct: shareAndTrackProduct,
+    trackAgencyPhoneContact: trackAgencyPhoneContact
   };
 
   window.trackPlatformEvent = trackPlatformEvent;
