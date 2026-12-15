@@ -1,416 +1,656 @@
 // ============================================================================
-// NUCLEO CONDIVISO & AVVIO – EDUCALOGO B2B 2026
-// Dipendenze: supabase-client.js, tracking.js, auth.js, backend.js, catalog.js
+// ORCHESTRATORE APPLICATIVO, MAPPATURA WORKSPACE SUPABASE & BOOTSTRAP
+// Dipendenze: js/supabase-client.js, js/auth.js, js/backend.js, js/catalog.js, js/tracking.js
 // ============================================================================
 
-const REMEMBER_KEY = 'educatalogo_b2b_remember_v1';
-const DEFAULT_SECTORS = ['Primaria', 'SS1', 'SS2', 'Università'];
-const DEFAULT_TYPES = [
-  { name: 'Scolastica', orderable: false },
-  { name: 'Parascolastica', orderable: true },
-  { name: 'Vacanze', orderable: true },
-  { name: 'INVALSI', orderable: false }
-];
-const ORDER_STATUSES = ['Nuovo', 'In preparazione', 'Completato', 'Annullato'];
-const DB_TO_UI_STATUS = {
-  new: 'Nuovo',
-  processing: 'In preparazione',
-  completed: 'Completato',
-  cancelled: 'Annullato'
-};
-const UI_TO_DB_STATUS = {
-  'Nuovo': 'new',
-  'In preparazione': 'processing',
-  'Completato': 'completed',
-  'Annullato': 'cancelled'
-};
-
-let appState = {
-  agencies: [],
+var appState = {
   session: null,
-  pendingAgencyId: null
-};
-
-function showToast(msg) {
-  const box = document.getElementById('toast-box');
-  if (!box) return;
-  box.textContent = msg;
-  box.classList.remove('hidden');
-  clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => box.classList.add('hidden'), 3200);
-}
-window.showToast = showToast;
-
-function getCurrentAgency() {
-  if (!appState.agencies.length) {
-    return {
-      id: null,
-      name: 'Agenzia',
+  activeAgencyId: 'ag-default',
+  agencies: {
+    'ag-default': {
+      id: 'ag-default',
+      name: 'Agenzia Editoriale',
       piva: '',
+      phone: '',
       adminName: '',
+      adminPhone: '',
       adminEmail: '',
       ordersEmail: '',
+      sectorCategories: DEFAULT_SECTORS.slice(),
+      productTypes: DEFAULT_TYPES.map(function (t) { return Object.assign({}, t); }),
+      agencyBrands: [],
       warehouseAccount: null,
       activeCatalogId: null,
-      sectorCategories: [...DEFAULT_SECTORS],
-      productTypes: JSON.parse(JSON.stringify(DEFAULT_TYPES)),
-      brands: [],
       catalogs: [],
       agents: [],
       orders: [],
       ratings: []
-    };
+    }
   }
-  if (!appState.session) return appState.agencies[0];
-  return appState.agencies.find(a => a.id === appState.session.agencyId) || appState.agencies[0];
-}
-window.getCurrentAgency = getCurrentAgency;
+};
 
-function getActiveCatalog(agency, catalogId) {
-  const ag = agency || getCurrentAgency();
-  if (!ag.catalogs || !ag.catalogs.length) return null;
-  return ag.catalogs.find(c => c.id === (catalogId || ag.activeCatalogId)) || ag.catalogs[0];
+function getCurrentAgency() {
+  var ag = appState.agencies[appState.activeAgencyId];
+  if (!ag) {
+    ag = appState.agencies['ag-default'];
+  }
+  return ag;
 }
-window.getActiveCatalog = getActiveCatalog;
+
+function getActiveCatalog(ag, preferredId) {
+  var agency = ag || getCurrentAgency();
+  var cats = agency.catalogs || [];
+  if (!cats.length) return null;
+  var targetId = preferredId || agency.activeCatalogId;
+  if (targetId) {
+    var found = cats.find(function (c) { return c.id === targetId; });
+    if (found) return found;
+  }
+  return cats[0];
+}
 
 function isProductTypeOrderable(ag, typeName) {
-  const found = (ag.productTypes || []).find(t => t.name.toLowerCase() === String(typeName || '').toLowerCase());
+  var agency = ag || getCurrentAgency();
+  var types = agency.productTypes || DEFAULT_TYPES;
+  var clean = String(typeName || '').trim().toLowerCase();
+  if (!clean) return true;
+  var found = types.find(function (t) {
+    return String(t.name || '').trim().toLowerCase() === clean;
+  });
   return found ? Boolean(found.orderable) : true;
 }
-window.isProductTypeOrderable = isProductTypeOrderable;
 
-function closeModal(id) {
-  const el = document.getElementById(id);
-  if (el) el.classList.add('hidden');
+function normalizeProductFromDb(row, brandsById) {
+  var rawImg = row.images_json;
+  var covers = [];
+  var meta = {};
+
+  if (Array.isArray(rawImg)) {
+    covers = rawImg.slice();
+  } else if (rawImg && typeof rawImg === 'object') {
+    if (Array.isArray(rawImg.covers)) {
+      covers = rawImg.covers.slice();
+    } else if (Array.isArray(rawImg.images)) {
+      covers = rawImg.images.slice();
+    }
+    if (rawImg.meta && typeof rawImg.meta === 'object') {
+      meta = Object.assign({}, rawImg.meta);
+    }
+    Object.keys(rawImg).forEach(function (k) {
+      if (k !== 'covers' && k !== 'images' && k !== 'meta' && !(k in meta)) {
+        meta[k] = rawImg[k];
+      }
+    });
+  }
+
+  var brandObj = row.brand_id && brandsById ? brandsById.get(row.brand_id) : null;
+  var brandName = (brandObj && brandObj.name) || meta.brand || 'Editore';
+
+  var dbDescription = (typeof row.description === 'string' && row.description.trim())
+    ? row.description.trim()
+    : '';
+  var legacyDescription = (meta.description != null)
+    ? String(meta.description)
+    : ((rawImg && typeof rawImg === 'object' && rawImg.description != null) ? String(rawImg.description) : '');
+  var finalDescription = dbDescription || legacyDescription || '';
+
+  var externalLinks = {
+    link1Label: String(meta.link1Label || meta.link_1_label || '').trim(),
+    link1Url: String(meta.link1Url || meta.link_1_url || '').trim(),
+    link2Label: String(meta.link2Label || meta.link_2_label || '').trim(),
+    link2Url: String(meta.link2Url || meta.link_2_url || '').trim()
+  };
+
+  return {
+    id: row.id,
+    catalogId: row.catalog_id,
+    agencyId: row.agency_id,
+    brandId: row.brand_id || (brandObj ? brandObj.id : null),
+    brand: String(brandName || '').trim(),
+    isbn: String(meta.isbn || row.isbn || '').trim(),
+    title: String(row.title || '').trim(),
+    sectorCategory: String(meta.sectorCategory || meta.sector_category || DEFAULT_SECTORS[0]).trim(),
+    productType: String(row.product_type || meta.productType || 'Scolastica').trim(),
+    classes: String(meta.classes || '').trim(),
+    authors: String(meta.authors || '').trim(),
+    description: finalDescription,
+    covers: covers,
+    rawImagesJson: rawImg,
+    externalLinks: externalLinks,
+    orderEnabled: row.order_enabled !== false,
+    allowPublicCopies: Boolean(row.allow_public_copies),
+    isPublic: row.is_public !== false,
+    sortOrder: Number(row.sort_order || 0)
+  };
 }
-window.closeModal = closeModal;
 
-function extractCoversAndMeta(rawProduct) {
-  const imgJson = rawProduct?.images_json;
-  if (Array.isArray(imgJson)) {
-    return { covers: imgJson, meta: {} };
-  }
-  if (imgJson && typeof imgJson === 'object') {
-    const covers = Array.isArray(imgJson.covers)
-      ? imgJson.covers
-      : (Array.isArray(imgJson.images) ? imgJson.images : []);
-    const meta = imgJson.meta && typeof imgJson.meta === 'object' ? imgJson.meta : {};
-    return { covers, meta };
-  }
-  if (Array.isArray(rawProduct?.images)) {
+function formatOrderTimestamp(isoStr) {
+  if (!isoStr) return '';
+  var d = new Date(isoStr);
+  if (isNaN(d.getTime())) return String(isoStr);
+  var dd = String(d.getDate()).padStart(2, '0');
+  var mm = String(d.getMonth() + 1).padStart(2, '0');
+  var yyyy = d.getFullYear();
+  var hh = String(d.getHours()).padStart(2, '0');
+  var min = String(d.getMinutes()).padStart(2, '0');
+  return dd + '/' + mm + '/' + yyyy + ' ' + hh + ':' + min;
+}
+
+function formatOrderIsoDate(isoStr) {
+  if (!isoStr) return '';
+  var d = new Date(isoStr);
+  if (isNaN(d.getTime())) return '';
+  var dd = String(d.getDate()).padStart(2, '0');
+  var mm = String(d.getMonth() + 1).padStart(2, '0');
+  var yyyy = d.getFullYear();
+  return yyyy + '-' + mm + '-' + dd;
+}
+
+function parseOrderNotesMeta(rawNotes) {
+  if (!rawNotes) return { school: '', comune: '', notes: '', photo: '' };
+  if (typeof rawNotes === 'object') {
     return {
-      covers: rawProduct.images,
-      meta: rawProduct.specs && typeof rawProduct.specs === 'object' ? rawProduct.specs : {}
+      school: rawNotes.school || '',
+      comune: rawNotes.comune || '',
+      notes: rawNotes.notes || '',
+      photo: rawNotes.photo || ''
     };
   }
-  if (rawProduct?.image_url) {
-    return { covers: [rawProduct.image_url], meta: {} };
-  }
-  return { covers: [], meta: {} };
+  try {
+    var parsed = JSON.parse(rawNotes);
+    if (parsed && typeof parsed === 'object') {
+      return {
+        school: parsed.school || '',
+        comune: parsed.comune || '',
+        notes: parsed.notes || '',
+        photo: parsed.photo || ''
+      };
+    }
+  } catch (_) {}
+  return { school: '', comune: '', notes: String(rawNotes), photo: '' };
 }
 
-function mapWorkspaceToUiAgency(ws, prevActiveCatalogId = null) {
-  const agRow = ws.agency || {};
-  const brands = Array.isArray(ws.brands) ? ws.brands : [];
-  const brandById = new Map(brands.map(b => [b.id, b.name]));
+function mapWorkspaceToUiAgency(workspace) {
+  var agRow = workspace.agency || {};
+  var profiles = workspace.profiles || [];
+  var dedupedBrands = typeof deduplicateBrandsList === 'function'
+    ? deduplicateBrandsList(workspace.brands || [])
+    : (workspace.brands || []);
 
-  const team = ws.teamProfiles || [];
-  const adminProf = team.find(p => p.role === 'agency_admin') || window.currentAuthContext?.profile || {};
-  const whProf = team.find(p => p.role === 'warehouse') || null;
-  const agentProfs = team.filter(p => p.role === 'agent');
+  var brandsById = new Map(dedupedBrands.map(function (b) { return [b.id, b]; }));
 
-  const agentCatalogRows = ws.agentCatalogs || [];
-  const agentBrandRows = ws.agentBrands || [];
-  const agentSectorRows = ws.agentSectors || [];
+  var adminProf = profiles.find(function (p) { return p.role === 'agency_admin'; }) || null;
+  var warehouseProf = profiles.find(function (p) { return p.role === 'warehouse'; }) || null;
+  var agentProfs = profiles.filter(function (p) { return p.role === 'agent'; });
 
-  const catalogs = (ws.catalogs || []).map(c => {
-    const prods = (ws.products || [])
-      .filter(p => p.catalog_id === c.id)
-      .map(p => {
-        const { covers, meta } = extractCoversAndMeta(p);
-        const resolvedBrand = (p.brand_id && brandById.get(p.brand_id)) || p.brand_name || meta.brand || '';
-        return {
-          id: p.id,
-          brandId: p.brand_id || null,
-          isbn: meta.isbn || p.code || p.price_label || '',
-          brand: resolvedBrand,
-          title: p.title || p.name || '',
-          sectorCategory: meta.sectorCategory || c.sector_category || 'Primaria',
-          productType: p.product_type || 'Scolastica',
-          classes: meta.classes || '',
-          authors: meta.authors || p.subtitle || '',
-          description: p.description || '',
-          covers,
-          sortOrder: p.sort_order ?? 0,
-          orderEnabled: Boolean(p.order_enabled),
-          allowPublicCopies: Boolean(p.allow_public_copies),
-          isPublic: p.is_public !== false
-        };
-      });
+  var productsById = new Map();
+  var productsByCatalog = new Map();
+
+  (workspace.products || []).forEach(function (row) {
+    var normProd = normalizeProductFromDb(row, brandsById);
+    productsById.set(normProd.id, normProd);
+    if (!productsByCatalog.has(normProd.catalogId)) {
+      productsByCatalog.set(normProd.catalogId, []);
+    }
+    productsByCatalog.get(normProd.catalogId).push(normProd);
+  });
+
+  var derivedSectors = new Set(DEFAULT_SECTORS);
+  var derivedTypesMap = new Map(DEFAULT_TYPES.map(function (t) {
+    return [t.name.toLowerCase(), { name: t.name, orderable: Boolean(t.orderable) }];
+  }));
+
+  var catalogs = (workspace.catalogs || []).map(function (cRow) {
+    var prods = (productsByCatalog.get(cRow.id) || []).slice().sort(function (a, b) {
+      return (a.sortOrder || 0) - (b.sortOrder || 0);
+    });
+    prods.forEach(function (p) {
+      if (p.sectorCategory) derivedSectors.add(p.sectorCategory);
+      if (p.productType) {
+        var key = p.productType.toLowerCase();
+        if (!derivedTypesMap.has(key)) {
+          derivedTypesMap.set(key, { name: p.productType, orderable: p.orderEnabled !== false });
+        } else if (p.orderEnabled === false) {
+          derivedTypesMap.get(key).orderable = false;
+        }
+      }
+    });
 
     return {
-      id: c.id,
-      name: c.title,
-      sectorCategory: c.sector_category || 'Primaria',
-      isPublished: Boolean(c.is_published),
-      publicSlug: c.public_slug || '',
-      sortOrder: c.sort_order ?? 0,
+      id: cRow.id,
+      agencyId: cRow.agency_id,
+      name: cRow.title || 'Catalogo',
+      sectorCategory: cRow.sector_category || DEFAULT_SECTORS[0],
+      publicSlug: cRow.public_slug || null,
+      isPublished: cRow.is_published !== false,
       products: prods
     };
   });
 
-  const sectorSet = new Set(DEFAULT_SECTORS);
-  catalogs.forEach(c => {
-    if (c.sectorCategory) sectorSet.add(c.sectorCategory);
-    c.products.forEach(p => { if (p.sectorCategory) sectorSet.add(p.sectorCategory); });
+  var agentCatMap = new Map();
+  (workspace.agentCatalogs || []).forEach(function (ac) {
+    if (!agentCatMap.has(ac.agent_id)) agentCatMap.set(ac.agent_id, []);
+    agentCatMap.get(ac.agent_id).push(ac.catalog_id);
   });
 
-  const typeMap = new Map(DEFAULT_TYPES.map(t => [t.name.toLowerCase(), { ...t }]));
-  catalogs.forEach(c => {
-    c.products.forEach(p => {
-      if (p.productType) {
-        const key = p.productType.toLowerCase();
-        if (!typeMap.has(key)) {
-          typeMap.set(key, { name: p.productType, orderable: Boolean(p.orderEnabled) });
-        } else if (p.orderEnabled) {
-          typeMap.get(key).orderable = true;
-        }
+  var agentBrandIdsMap = new Map();
+  (workspace.agentBrands || []).forEach(function (ab) {
+    if (!agentBrandIdsMap.has(ab.agent_id)) agentBrandIdsMap.set(ab.agent_id, []);
+    agentBrandIdsMap.get(ab.agent_id).push(ab.brand_id);
+  });
+
+  var agentSectorsRowsMap = new Map();
+  (workspace.agentSectors || []).forEach(function (asRow) {
+    if (!agentSectorsRowsMap.has(asRow.agent_id)) agentSectorsRowsMap.set(asRow.agent_id, []);
+    agentSectorsRowsMap.get(asRow.agent_id).push(asRow);
+  });
+
+  var agentsById = new Map();
+  var agents = agentProfs.map(function (ap) {
+    var assignedCatalogIds = agentCatMap.get(ap.id) || [];
+    var assignedBrandIds = agentBrandIdsMap.get(ap.id) || [];
+    var brandNames = assignedBrandIds
+      .map(function (bid) { var b = brandsById.get(bid); return b ? b.name : null; })
+      .filter(Boolean);
+
+    var sRows = agentSectorsRowsMap.get(ap.id) || [];
+    var secSet = new Set();
+    var typeSet = new Set();
+    var zoneSet = new Set();
+
+    sRows.forEach(function (sr) {
+      if (sr.sector_key && sr.sector_key !== '*') secSet.add(String(sr.sector_key).trim());
+      if (sr.category_key) typeSet.add(String(sr.category_key).trim());
+      if (sr.zone) {
+        String(sr.zone).split(',').forEach(function (z) {
+          var cleanZ = z.trim();
+          if (cleanZ) zoneSet.add(cleanZ);
+        });
       }
+    });
+
+    var agentObj = {
+      id: ap.id,
+      name: ap.full_name || ap.email || 'Agente',
+      full_name: ap.full_name || ap.email || 'Agente',
+      email: ap.email || '',
+      phone: ap.phone || '',
+      whatsapp: ap.whatsapp || '',
+      avatar_url: ap.avatar_url || '',
+      isActive: ap.is_active !== false,
+      assignedCatalogIds: assignedCatalogIds,
+      assignedBrandIds: assignedBrandIds,
+      brands: brandNames,
+      categories: Array.from(secSet),
+      categoryKeys: Array.from(typeSet),
+      zones: Array.from(zoneSet)
+    };
+    agentsById.set(agentObj.id, agentObj);
+    return agentObj;
+  });
+
+  var mappedOrders = [];
+
+  (workspace.orders || []).forEach(function (oRow) {
+    var prod = productsById.get(oRow.product_id) || null;
+    var agObj = oRow.agent_id ? agentsById.get(oRow.agent_id) : null;
+    var meta = parseOrderNotesMeta(oRow.notes);
+    var contactStr = oRow.customer_contact || '';
+    var schoolName = meta.school || contactStr;
+    var comuneName = meta.comune || '';
+
+    mappedOrders.push({
+      id: oRow.id,
+      source: 'order',
+      rawStatus: oRow.status || 'new',
+      status: DB_TO_UI_STATUS[oRow.status] || 'Nuovo',
+      createdAt: formatOrderTimestamp(oRow.created_at),
+      isoDate: formatOrderIsoDate(oRow.created_at),
+      rawDate: oRow.created_at,
+      title: prod ? prod.title : ('Prodotto ' + (oRow.product_id || '')),
+      isbn: prod ? prod.isbn : '',
+      cover: (prod && prod.covers && prod.covers[0]) || 'https://placehold.co/120x160/E5E5EA/636366?text=Libro',
+      photo: meta.photo || '',
+      qty: Number(oRow.quantity || 1),
+      teacher: oRow.customer_name || '',
+      school: schoolName,
+      comune: comuneName,
+      notes: meta.notes || '',
+      agentId: oRow.agent_id || null,
+      agentName: agObj ? agObj.name : (agRow.name || 'Agenzia')
     });
   });
 
-  const productById = new Map();
-  catalogs.forEach(c => c.products.forEach(p => productById.set(p.id, p)));
-  const agentNameById = new Map(agentProfs.map(a => [a.id, a.full_name || a.email]));
+  (workspace.publicCopyRequests || []).forEach(function (rRow) {
+    var prod = productsById.get(rRow.product_id) || null;
+    var agObj = rRow.agent_id ? agentsById.get(rRow.agent_id) : null;
+    var meta = parseOrderNotesMeta(rRow.notes);
+    var contactStr = rRow.customer_contact || '';
+    var schoolName = meta.school || contactStr;
+    var comuneName = meta.comune || '';
 
-  const mapOrderLikeRow = (row, source) => {
-    const prod = productById.get(row.product_id);
-    const dt = row.created_at ? new Date(row.created_at) : new Date();
-    const createdAt = dt.toLocaleDateString('it-IT') + ' ' + dt.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
-    const isoDate = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-    let parsedNotes = {};
-    try {
-      if (row.notes && row.notes.startsWith('{')) parsedNotes = JSON.parse(row.notes);
-    } catch (_) {}
+    mappedOrders.push({
+      id: rRow.id,
+      source: 'public_copy_request',
+      rawStatus: rRow.status || 'new',
+      status: DB_TO_UI_STATUS[rRow.status] || 'Nuovo',
+      createdAt: formatOrderTimestamp(rRow.created_at),
+      isoDate: formatOrderIsoDate(rRow.created_at),
+      rawDate: rRow.created_at,
+      title: prod ? prod.title : ('Prodotto ' + (rRow.product_id || '')),
+      isbn: prod ? prod.isbn : '',
+      cover: (prod && prod.covers && prod.covers[0]) || 'https://placehold.co/120x160/E5E5EA/636366?text=Libro',
+      photo: meta.photo || '',
+      qty: Number(rRow.quantity || 1),
+      teacher: rRow.customer_name || '',
+      school: schoolName,
+      comune: comuneName,
+      notes: meta.notes || '',
+      agentId: rRow.agent_id || null,
+      agentName: agObj ? agObj.name : (agRow.name || 'Agenzia')
+    });
+  });
 
-    return {
-      id: row.id,
-      source,
-      rawCreatedAt: row.created_at || '',
-      createdAt,
-      isoDate,
-      productId: row.product_id,
-      isbn: prod?.isbn || '',
-      title: prod?.title || `Prodotto #${row.product_id}`,
-      cover: (prod?.covers && prod.covers[0]) || 'https://placehold.co/120x160/E5E5EA/636366?text=Libro',
-      photo: parsedNotes.photo || '',
-      qty: Number(row.quantity || 1),
-      teacher: row.customer_name || '',
-      school: parsedNotes.school || row.customer_contact || '',
-      comune: parsedNotes.comune || '',
-      agentName: (row.agent_id && agentNameById.get(row.agent_id)) || 'Agenzia',
-      status: DB_TO_UI_STATUS[row.status] || 'Nuovo'
-    };
-  };
+  mappedOrders.sort(function (a, b) {
+    return String(b.rawDate || '').localeCompare(String(a.rawDate || ''));
+  });
 
-  const orders = [
-    ...(ws.orders || []).map(o => mapOrderLikeRow(o, 'order')),
-    ...(ws.publicCopyRequests || []).map(r => mapOrderLikeRow(r, 'public_copy_request'))
-  ].sort((a, b) => String(b.rawCreatedAt).localeCompare(String(a.rawCreatedAt)));
+  var prevAgency = getCurrentAgency();
+  var preservedActiveCatalogId = (prevAgency && prevAgency.id === agRow.id && prevAgency.activeCatalogId)
+    ? prevAgency.activeCatalogId
+    : (catalogs[0] ? catalogs[0].id : null);
 
-  const activeCatalogId = catalogs.some(c => c.id === prevActiveCatalogId)
-    ? prevActiveCatalogId
-    : (catalogs[0]?.id || null);
-
-  return {
+  var mappedAgency = {
     id: agRow.id,
     name: agRow.name || 'Agenzia',
     piva: agRow.vat_number || '',
-    address: agRow.address || '',
-    phone: agRow.phone || '',
-    adminName: adminProf.full_name || agRow.name || '',
-    adminEmail: adminProf.email || agRow.contact_email || '',
-    ordersEmail: agRow.contact_email || adminProf.email || '',
-    emailVerified: true,
-    warehouseAccount: whProf
-      ? { id: whProf.id, name: whProf.full_name || 'Magazzino', email: whProf.email, password: '••••••••', isActive: whProf.is_active }
-      : null,
-    activeCatalogId,
-    sectorCategories: Array.from(sectorSet),
-    productTypes: Array.from(typeMap.values()),
-    brands,
-    catalogs,
-    agents: agentProfs.map(a => {
-      const assignedCatalogIds = agentCatalogRows
-        .filter(r => r.agent_id === a.id)
-        .map(r => r.catalog_id);
-
-      const assignedBrandIds = agentBrandRows
-        .filter(r => r.agent_id === a.id)
-        .map(r => r.brand_id);
-
-      const agentBrandNames = assignedBrandIds
-        .map(bid => brandById.get(bid))
-        .filter(Boolean);
-
-      const assignedSectors = agentSectorRows.filter(r => r.agent_id === a.id);
-      const categories = Array.from(new Set(assignedSectors.map(s => s.sector_key).filter(Boolean)));
-      const categoryKeys = Array.from(new Set(assignedSectors.map(s => s.category_key).filter(Boolean)));
-      const zones = Array.from(new Set(assignedSectors.map(s => s.zone).filter(Boolean)));
-
-      return {
-        id: a.id,
-        name: a.full_name || a.email,
-        full_name: a.full_name || a.email,
-        email: a.email,
-        password: '••••••••',
-        avatar_url: a.avatar_url || '',
-        phone: '',
-        whatsapp: '',
-        assignedCatalogIds,
-        assignedBrandIds,
-        brands: agentBrandNames,
-        assignedSectors,
-        categories,
-        categoryKeys,
-        zones,
-        isActive: Boolean(a.is_active)
-      };
-    }),
-    orders,
+    phone: agRow.phone || agRow.contact_phone || (adminProf ? adminProf.phone : '') || '',
+    adminName: (adminProf && adminProf.full_name) || '',
+    adminPhone: (adminProf && adminProf.phone) || '',
+    adminEmail: (adminProf && adminProf.email) || agRow.contact_email || '',
+    ordersEmail: agRow.contact_email || (adminProf && adminProf.email) || '',
+    sectorCategories: Array.from(derivedSectors),
+    productTypes: Array.from(derivedTypesMap.values()),
+    agencyBrands: dedupedBrands,
+    warehouseAccount: warehouseProf ? {
+      id: warehouseProf.id,
+      name: warehouseProf.full_name || warehouseProf.email || 'Magazzino',
+      email: warehouseProf.email || '',
+      phone: warehouseProf.phone || '',
+      whatsapp: warehouseProf.whatsapp || '',
+      avatar_url: warehouseProf.avatar_url || '',
+      isActive: warehouseProf.is_active !== false
+    } : null,
+    activeCatalogId: preservedActiveCatalogId,
+    catalogs: catalogs,
+    agents: agents,
+    orders: mappedOrders,
     ratings: []
   };
+
+  appState.agencies[mappedAgency.id] = mappedAgency;
+  appState.activeAgencyId = mappedAgency.id;
+  return mappedAgency;
 }
-window.mapWorkspaceToUiAgency = mapWorkspaceToUiAgency;
+
+function mapPublicShareIntoAppState(shareState) {
+  if (!shareState) return null;
+  var pubAg = shareState.agency || {};
+  var pubCat = shareState.catalog || {};
+  var pubAgent = shareState.agent || null;
+  var rawProds = Array.isArray(shareState.products) ? shareState.products : [];
+
+  var agencyId = pubAg.id || pubCat.agency_id || 'public-agency';
+  var catalogId = pubCat.id || 'public-catalog';
+
+  var brandsById = new Map();
+  if (pubAgent && Array.isArray(pubAgent.brand_ids) && Array.isArray(pubAgent.brands)) {
+    pubAgent.brand_ids.forEach(function (bid, idx) {
+      if (bid && pubAgent.brands[idx]) {
+        brandsById.set(bid, { id: bid, name: pubAgent.brands[idx] });
+      }
+    });
+  }
+
+  var products = rawProds.map(function (row) {
+    var norm = normalizeProductFromDb(Object.assign({
+      catalog_id: catalogId,
+      agency_id: agencyId
+    }, row), brandsById);
+    return norm;
+  });
+
+  var sectorSet = new Set(DEFAULT_SECTORS);
+  var typeMap = new Map(DEFAULT_TYPES.map(function (t) {
+    return [t.name.toLowerCase(), { name: t.name, orderable: Boolean(t.orderable) }];
+  }));
+
+  products.forEach(function (p) {
+    if (p.sectorCategory) sectorSet.add(p.sectorCategory);
+    if (p.productType) {
+      var k = p.productType.toLowerCase();
+      if (!typeMap.has(k)) typeMap.set(k, { name: p.productType, orderable: p.orderEnabled !== false });
+    }
+  });
+
+  var mappedAgents = [];
+  if (pubAgent) {
+    var perim = pubAgent.perimeter || {};
+    var rawSectors = Array.isArray(pubAgent.sectors)
+      ? pubAgent.sectors
+      : (Array.isArray(perim.sectors) ? perim.sectors : []);
+    var secNames = new Set();
+    var typeNames = new Set();
+    var zoneNames = new Set();
+
+    rawSectors.forEach(function (sr) {
+      if (sr && sr.sector_key && sr.sector_key !== '*') secNames.add(String(sr.sector_key).trim());
+      if (sr && sr.category_key) typeNames.add(String(sr.category_key).trim());
+      if (sr && sr.zone) {
+        String(sr.zone).split(',').forEach(function (z) {
+          var cleanZ = z.trim();
+          if (cleanZ) zoneNames.add(cleanZ);
+        });
+      }
+    });
+
+    mappedAgents.push({
+      id: pubAgent.id || null,
+      name: pubAgent.full_name || pubAgent.name || 'Agente',
+      full_name: pubAgent.full_name || pubAgent.name || 'Agente',
+      email: pubAgent.email || '',
+      phone: pubAgent.phone || '',
+      whatsapp: pubAgent.whatsapp || '',
+      avatar_url: pubAgent.avatar_url || '',
+      isActive: pubAgent.is_active !== false,
+      assignedCatalogIds: [catalogId],
+      assignedBrandIds: pubAgent.brand_ids || perim.brand_ids || [],
+      brands: pubAgent.brands || perim.brands || [],
+      categories: pubAgent.categories || Array.from(secNames),
+      categoryKeys: pubAgent.categoryKeys || Array.from(typeNames),
+      zones: Array.from(zoneNames)
+    });
+  }
+
+  var mappedAg = {
+    id: agencyId,
+    name: pubAg.name || 'Catalogo Editoriale',
+    piva: pubAg.vat_number || '',
+    phone: pubAg.contact_phone || pubAg.phone || '',
+    adminName: '',
+    adminPhone: '',
+    adminEmail: pubAg.contact_email || '',
+    ordersEmail: pubAg.contact_email || '',
+    sectorCategories: Array.from(sectorSet),
+    productTypes: Array.from(typeMap.values()),
+    agencyBrands: Array.from(brandsById.values()),
+    warehouseAccount: null,
+    activeCatalogId: catalogId,
+    catalogs: [{
+      id: catalogId,
+      agencyId: agencyId,
+      name: pubCat.title || pubCat.name || 'Catalogo',
+      sectorCategory: pubCat.sector_category || DEFAULT_SECTORS[0],
+      publicSlug: pubCat.public_slug || null,
+      isPublished: true,
+      products: products
+    }],
+    agents: mappedAgents,
+    orders: [],
+    ratings: []
+  };
+
+  appState.agencies[mappedAg.id] = mappedAg;
+  appState.activeAgencyId = mappedAg.id;
+  return mappedAg;
+}
 
 async function syncWorkspaceIntoAppState() {
-  const prevId = getCurrentAgency()?.activeCatalogId || null;
-  const ws = await loadAgencyWorkspaceData();
-  const mapped = mapWorkspaceToUiAgency(ws, prevId);
-  appState.agencies = [mapped];
-  return mapped;
+  var ws = await loadAgencyWorkspaceData();
+  return mapWorkspaceToUiAgency(ws);
 }
-window.syncWorkspaceIntoAppState = syncWorkspaceIntoAppState;
 
-window.addEventListener('DOMContentLoaded', async () => {
-  if (typeof loadRememberedCredentials === 'function') {
-    loadRememberedCredentials();
+async function routeAuthenticatedUser(authCtx) {
+  if (!authCtx || !authCtx.user || !authCtx.profile) return;
+
+  document.documentElement.classList.remove('is-public-share-boot');
+  isPublicShareMode = false;
+  publicShareAgentId = null;
+
+  var prof = authCtx.profile;
+  var role = prof.role || 'agency_admin';
+
+  appState.session = {
+    userId: authCtx.user.id,
+    role: role,
+    agentId: role === 'agent' ? authCtx.user.id : null,
+    agencyId: prof.agency_id || (authCtx.agency ? authCtx.agency.id : 'ag-default')
+  };
+
+  if (role === 'agent') {
+    await syncWorkspaceIntoAppState();
+    openCatalogScreen();
+    return;
   }
 
-  const routeParams = typeof getCatalogRouteParamsFromUrl === 'function'
-    ? getCatalogRouteParamsFromUrl()
-    : {};
-  const { catalogParam, slugParam, agencyParam, agentParam, productParam } = routeParams;
-  const hasPublicParam = Boolean(catalogParam || slugParam || agencyParam || agentParam || productParam);
+  await syncWorkspaceIntoAppState();
+  if (role === 'warehouse') {
+    openBackendScreen();
+    switchBackendTab('analytics');
+  } else {
+    openBackendScreen();
+  }
+}
 
-  if (hasPublicParam) {
-    window.isPublicShareMode = true;
-    window.publicShareAgentId = agentParam || null;
-    if (typeof isPublicShareMode !== 'undefined') isPublicShareMode = true;
-    if (typeof publicShareAgentId !== 'undefined') publicShareAgentId = agentParam || null;
+async function handlePublicCatalogRoute(routeParams) {
+  isPublicShareMode = true;
+  publicShareAgentId = routeParams.agentParam && isUuid(routeParams.agentParam) ? routeParams.agentParam.trim() : null;
 
-    document.getElementById('view-auth')?.classList.add('hidden');
+  try {
+    var shareState = await loadPublicCatalogShareRpc({
+      agencyId: routeParams.agencyParam,
+      catalogId: routeParams.catalogParam,
+      agentId: publicShareAgentId,
+      slug: routeParams.slugParam
+    });
 
-    try {
-      const shareData = typeof loadPublicCatalogShareRpc === 'function'
-        ? await loadPublicCatalogShareRpc({
-            agencyId: agencyParam,
-            catalogId: catalogParam,
-            agentId: agentParam,
-            slug: slugParam
-          })
-        : null;
+    if (!shareState || (!shareState.catalog && !shareState.products.length)) {
+      document.documentElement.classList.remove('is-public-share-boot');
+      isPublicShareMode = false;
+      return false;
+    }
 
-      if (shareData && shareData.agency && shareData.catalog) {
-        const mappedPublicAgency = mapWorkspaceToUiAgency({
-          agency: {
-            id: shareData.agency.id,
-            name: shareData.agency.agency_name || shareData.agency.name,
-            contact_email: shareData.agency.contact_email,
-            phone: shareData.agency.contact_phone || ''
-          },
-          brands: [],
-          catalogs: [shareData.catalog],
-          products: shareData.products || [],
-          teamProfiles: shareData.agent ? [{ ...shareData.agent, role: 'agent', is_active: true }] : [],
-          orders: [],
-          publicCopyRequests: []
-        }, shareData.catalog.id);
+    var mappedAg = mapPublicShareIntoAppState(shareState);
+    var cat = getActiveCatalog(mappedAg);
 
-        appState.agencies = [mappedPublicAgency];
-        appState.session = null;
-        if (typeof isAdminCatalogPreview !== 'undefined') isAdminCatalogPreview = false;
-
-        openPublicWelcomeScreen({
-          agencyName: shareData.agency.agency_name || shareData.agency.name,
-          catalogName: shareData.catalog.title,
-          agent: shareData.agent
-        });
-
-        if (productParam) {
-          enterCatalogFromWelcome();
-          openProductDetail(productParam);
+    if (routeParams.productParam && isUuid(routeParams.productParam)) {
+      var prodData = await loadPublicProductByRpc(routeParams.productParam);
+      if (prodData && cat) {
+        var normProd = normalizeProductFromDb(Object.assign({
+          catalog_id: cat.id,
+          agency_id: mappedAg.id
+        }, prodData), new Map());
+        if (!cat.products.some(function (p) { return p.id === normProd.id; })) {
+          cat.products.unshift(normProd);
         }
+        document.documentElement.classList.remove('is-public-share-boot');
+        openCatalogScreen();
+        openProductDetail(normProd.id);
+        return true;
+      }
+    }
 
-        if (window.lucide?.createIcons) window.lucide.createIcons();
+    openPublicWelcomeScreen({
+      agencyName: (shareState.agency && shareState.agency.name) || mappedAg.name,
+      catalogName: (shareState.catalog && (shareState.catalog.title || shareState.catalog.name)) || (cat ? cat.name : 'Catalogo'),
+      agent: shareState.agent || null
+    });
+    return true;
+  } catch (err) {
+    document.documentElement.classList.remove('is-public-share-boot');
+    isPublicShareMode = false;
+    showToast((err && err.message) || 'Impossibile aprire il catalogo condiviso');
+    return false;
+  }
+}
+
+async function initializeApp() {
+  if (window.lucide && typeof window.lucide.createIcons === 'function') {
+    window.lucide.createIcons();
+  }
+
+  var routeParams = getCatalogRouteParamsFromUrl();
+  var hasPublicParams = Boolean(
+    routeParams.catalogParam ||
+    routeParams.slugParam ||
+    routeParams.agencyParam ||
+    routeParams.agentParam ||
+    routeParams.productParam
+  );
+
+  if (hasPublicParams) {
+    var opened = await handlePublicCatalogRoute(routeParams);
+    if (opened) return;
+  }
+
+  document.documentElement.classList.remove('is-public-share-boot');
+
+  try {
+    if (window.sbClient) {
+      var sessionRes = await window.sbClient.auth.getSession();
+      var session = sessionRes && sessionRes.data ? sessionRes.data.session : null;
+      if (session && session.user) {
+        await fetchUserProfileAndAgency(session.user);
+        await routeAuthenticatedUser(window.currentAuthContext);
         return;
       }
-
-      if (productParam && typeof loadPublicProductByRpc === 'function') {
-        const pubProd = await loadPublicProductByRpc(productParam);
-        if (pubProd && pubProd.product && pubProd.agency) {
-          const prodRow = pubProd.product;
-          const agRow = pubProd.agency;
-          const mappedSingle = mapWorkspaceToUiAgency({
-            agency: {
-              id: agRow.id,
-              name: agRow.agency_name || agRow.name,
-              contact_email: agRow.contact_email,
-              phone: agRow.contact_phone || ''
-            },
-            brands: [],
-            catalogs: [{
-              id: prodRow.catalog_id || 'public-catalog',
-              title: agRow.agency_name || 'Catalogo',
-              sector_category: 'Primaria',
-              is_published: true
-            }],
-            products: [{
-              ...prodRow,
-              catalog_id: prodRow.catalog_id || 'public-catalog',
-              title: prodRow.name || prodRow.title
-            }],
-            teamProfiles: [],
-            orders: [],
-            publicCopyRequests: []
-          }, prodRow.catalog_id || 'public-catalog');
-
-          appState.agencies = [mappedSingle];
-          appState.session = null;
-          if (typeof isAdminCatalogPreview !== 'undefined') isAdminCatalogPreview = false;
-
-          document.documentElement.classList.remove('is-public-share-boot');
-          openCatalogScreen();
-          openProductDetail(prodRow.id);
-          if (window.lucide?.createIcons) window.lucide.createIcons();
-          return;
-        }
-      }
-
-      document.documentElement.classList.remove('is-public-share-boot');
-      document.getElementById('view-auth')?.classList.remove('hidden');
-      showToast('Catalogo o prodotto non disponibile o non pubblicato.');
-    } catch (err) {
-      document.documentElement.classList.remove('is-public-share-boot');
-      document.getElementById('view-auth')?.classList.remove('hidden');
-      showToast(err.message || 'Risorsa pubblica non disponibile');
     }
+  } catch (err) {
+    showToast((err && err.message) || 'Errore durante il ripristino della sessione');
   }
 
-  const ctx = await restorePortalSession();
-  if (ctx && ctx.profile) {
-    await applySupabaseSessionContext(ctx);
+  var savedVerify = loadPendingVerificationFromStorage();
+  if (savedVerify && savedVerify.email) {
+    renderPendingVerificationBox(savedVerify);
+    return;
   }
 
-  if (window.lucide?.createIcons) window.lucide.createIcons();
+  var elAuth = document.getElementById('view-auth');
+  if (elAuth) elAuth.classList.remove('hidden');
+  switchAuthTab('login');
+}
+
+window.appState = appState;
+window.getCurrentAgency = getCurrentAgency;
+window.getActiveCatalog = getActiveCatalog;
+window.isProductTypeOrderable = isProductTypeOrderable;
+window.normalizeProductFromDb = normalizeProductFromDb;
+window.mapWorkspaceToUiAgency = mapWorkspaceToUiAgency;
+window.mapPublicShareIntoAppState = mapPublicShareIntoAppState;
+window.syncWorkspaceIntoAppState = syncWorkspaceIntoAppState;
+window.routeAuthenticatedUser = routeAuthenticatedUser;
+window.initializeApp = initializeApp;
+
+document.addEventListener('DOMContentLoaded', function () {
+  initializeApp();
 });
