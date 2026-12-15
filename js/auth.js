@@ -438,7 +438,10 @@ function openPasswordRecoveryModal() {
   var modal = document.getElementById('modal-password-recovery');
   if (modal) modal.classList.remove('hidden');
 }
-
+function cleanNullableText(val) {
+  var s = String(val == null ? '' : val).trim();
+  return s ? s : null;
+}
 async function handlePasswordRecoverySubmit(e) {
   e.preventDefault();
   if (!window.sbClient) {
