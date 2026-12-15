@@ -1,547 +1,514 @@
-// js/auth.js
-// Autenticazione unificata, registrazione agenzia, controllo ruoli, stato account e UI auth
+// ============================================================================
+// AUTENTICAZIONE SUPABASE AUTH, PROFILO & REGISTRAZIONE AGENZIA
+// Dipendenze: js/supabase-client.js
+// ============================================================================
 
-(function () {
-  const ALLOWED_ROLES = ['agency_admin', 'agent', 'warehouse'];
+var DB_TO_UI_STATUS = {
+  'new': 'Nuovo',
+  'in_progress': 'In preparazione',
+  'completed': 'Completato',
+  'cancelled': 'Annullato'
+};
 
-  function resolveSupabaseClient() {
-    if (typeof window.getSupabaseClient === 'function') {
-      const client = window.getSupabaseClient();
-      if (client) return client;
+var PENDING_VERIFY_STORAGE_KEY = 'educatalogo_pending_verify_2026';
+
+window.currentAuthContext = {
+  user: null,
+  profile: null,
+  agency: null
+};
+
+var pendingVerificationState = null;
+
+function showToast(msg) {
+  var box = document.getElementById('toast-box');
+  if (!box) return;
+  box.textContent = msg;
+  box.classList.remove('hidden');
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(function () {
+    box.classList.add('hidden');
+  }, 3000);
+}
+
+function closeModal(id) {
+  var el = document.getElementById(id);
+  if (el) el.classList.add('hidden');
+}
+
+function mapSupabaseErrorToItalian(err) {
+  if (!err) return 'Si è verificato un errore imprevisto.';
+  var raw = String(err.message || err.error_description || err.details || err || '');
+  var msg = raw.toLowerCase();
+
+  if (msg.indexOf('invalid login credentials') !== -1) {
+    return 'Email o password non corretti. Verifica le credenziali e riprova.';
+  }
+  if (msg.indexOf('email not confirmed') !== -1) {
+    return 'Indirizzo email non ancora confermato. Controlla la posta (anche Spam) e clicca sul link di attivazione.';
+  }
+  if (msg.indexOf('user already registered') !== -1 || msg.indexOf('already exists') !== -1 || msg.indexOf('duplicate key') !== -1) {
+    if (msg.indexOf('uq_agency_brands_agency_lower_name') !== -1 || msg.indexOf('agency_brands') !== -1) {
+      return 'Esiste già un marchio con questo nome (confronto maiuscole/minuscole).';
     }
-    if (window.sbClient) {
-      return window.sbClient;
+    return 'Esiste già un account o una risorsa registrata con questi dati.';
+  }
+  if (msg.indexOf('password should be at least') !== -1) {
+    return 'La password deve contenere almeno 6 caratteri.';
+  }
+  if (msg.indexOf('row-level security') !== -1 || msg.indexOf('permission denied') !== -1 || msg.indexOf('not allowed') !== -1 || msg.indexOf('42501') !== -1) {
+    return 'Operazione non consentita dai permessi di sicurezza (RLS) per il tuo ruolo o agenzia.';
+  }
+  if (msg.indexOf('network') !== -1 || msg.indexOf('fetch') !== -1 || msg.indexOf('failed to fetch') !== -1) {
+    return 'Errore di rete durante la comunicazione con Supabase. Controlla la connessione.';
+  }
+  if (msg.indexOf('jwt') !== -1 || msg.indexOf('session') !== -1 || msg.indexOf('not authenticated') !== -1) {
+    return 'Sessione non valida o scaduta. Effettua nuovamente l’accesso.';
+  }
+  return raw || 'Errore durante l’operazione su Supabase.';
+}
+
+function savePendingVerificationToStorage(info) {
+  try {
+    if (info) {
+      localStorage.setItem(PENDING_VERIFY_STORAGE_KEY, JSON.stringify(info));
+    } else {
+      localStorage.removeItem(PENDING_VERIFY_STORAGE_KEY);
     }
-    throw new Error('Client Supabase non inizializzato. Controlla js/supabase-client.js.');
+  } catch (_) {}
+}
+
+function loadPendingVerificationFromStorage() {
+  try {
+    var raw = localStorage.getItem(PENDING_VERIFY_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function renderPendingVerificationBox(info) {
+  if (!info || !info.email) return;
+  pendingVerificationState = info;
+  savePendingVerificationToStorage(info);
+
+  var loginForm = document.getElementById('auth-login-form');
+  var regForm = document.getElementById('auth-register-form');
+  var verifyBox = document.getElementById('auth-verify-box');
+  var emailEl = document.getElementById('verify-target-email');
+  var agEl = document.getElementById('verify-agency-name');
+
+  if (loginForm) loginForm.classList.add('hidden');
+  if (regForm) regForm.classList.add('hidden');
+  if (verifyBox) verifyBox.classList.remove('hidden');
+  if (emailEl) emailEl.textContent = info.email;
+  if (agEl) agEl.textContent = info.agencyName || info.email;
+
+  if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+}
+
+function cancelPendingVerification() {
+  pendingVerificationState = null;
+  savePendingVerificationToStorage(null);
+  var verifyBox = document.getElementById('auth-verify-box');
+  if (verifyBox) verifyBox.classList.add('hidden');
+  switchAuthTab('login');
+}
+
+function switchAuthTab(tab) {
+  var isLogin = tab === 'login';
+  var tabLogin = document.getElementById('auth-tab-login');
+  var tabReg = document.getElementById('auth-tab-register');
+  var loginForm = document.getElementById('auth-login-form');
+  var regForm = document.getElementById('auth-register-form');
+  var verifyBox = document.getElementById('auth-verify-box');
+
+  if (tabLogin) {
+    tabLogin.className = isLogin
+      ? 'py-2.5 rounded-xl text-xs font-extrabold transition bg-white text-ios-ink shadow-2xs'
+      : 'py-2.5 rounded-xl text-xs font-extrabold transition text-ios-muted hover:text-ios-ink';
+  }
+  if (tabReg) {
+    tabReg.className = !isLogin
+      ? 'py-2.5 rounded-xl text-xs font-extrabold transition bg-white text-ios-ink shadow-2xs'
+      : 'py-2.5 rounded-xl text-xs font-extrabold transition text-ios-muted hover:text-ios-ink';
+  }
+  if (loginForm) loginForm.classList.toggle('hidden', !isLogin);
+  if (regForm) regForm.classList.toggle('hidden', isLogin);
+  if (verifyBox) verifyBox.classList.add('hidden');
+}
+
+function evaluatePasswordStrength(pwd) {
+  var s = String(pwd || '');
+  if (!s) return { score: 0, label: 'Inserisci almeno 8 caratteri', colorClass: 'bg-ios-red', textClass: 'text-ios-muted' };
+  var score = 0;
+  if (s.length >= 8) score++;
+  if (s.length >= 12) score++;
+  if (/[A-Z]/.test(s) && /[a-z]/.test(s)) score++;
+  if (/\d/.test(s) || /[^A-Za-z0-9]/.test(s)) score++;
+
+  if (s.length < 8 || score <= 1) {
+    return { score: 25, label: 'Debole (min. 8 caratteri)', colorClass: 'bg-ios-red', textClass: 'text-ios-red' };
+  }
+  if (score === 2) {
+    return { score: 50, label: 'Media', colorClass: 'bg-ios-orange', textClass: 'text-ios-orange' };
+  }
+  if (score === 3) {
+    return { score: 75, label: 'Buona', colorClass: 'bg-ios-blue', textClass: 'text-ios-blue' };
+  }
+  return { score: 100, label: 'Ottima', colorClass: 'bg-ios-green', textClass: 'text-ios-greenDark' };
+}
+
+function updatePasswordStrengthIndicator(pwd) {
+  var res = evaluatePasswordStrength(pwd);
+  var bar = document.getElementById('reg-pwd-strength-bar');
+  var lbl = document.getElementById('reg-pwd-strength-label');
+  if (bar) {
+    bar.style.width = res.score + '%';
+    bar.className = 'h-full transition-all duration-200 ' + res.colorClass;
+  }
+  if (lbl) {
+    lbl.textContent = res.label;
+    lbl.className = 'font-extrabold ' + res.textClass;
+  }
+}
+
+async function fetchUserProfileAndAgency(user) {
+  if (!window.sbClient || !user) return null;
+
+  var profRes = await window.sbClient
+    .from('profiles')
+    .select('id, agency_id, role, full_name, email, phone, whatsapp, avatar_url, is_active, created_at')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (profRes.error) {
+    throw new Error(mapSupabaseErrorToItalian(profRes.error));
   }
 
-  function formatError(err) {
-    if (!err) return 'Errore sconosciuto';
-    if (typeof window.translateSupabaseError === 'function') {
-      return window.translateSupabaseError(err);
-    }
-    if (typeof window.mapSupabaseErrorToItalian === 'function') {
-      return window.mapSupabaseErrorToItalian(err);
-    }
-    return err.message || String(err);
-  }
+  var profile = profRes.data;
+  if (!profile) {
+    var meta = user.user_metadata || {};
+    var fallbackRole = meta.role || 'agency_admin';
+    var fallbackAgencyId = meta.agency_id || null;
+    var fallbackName = meta.full_name || (user.email ? user.email.split('@')[0] : 'Utente');
+    var fallbackPhone = meta.admin_phone || meta.phone || null;
 
-  async function ensureAgencyAndProfileForUser(sb, user, meta = {}) {
-    if (!user || !user.id) {
-      throw new Error('Utente non valido.');
-    }
-
-    const { data: existingProfile, error: profSelectError } = await sb
+    var insRes = await window.sbClient
       .from('profiles')
-      .select('id, agency_id, full_name, email, role, is_active, avatar_url')
-      .eq('id', user.id)
+      .upsert({
+        id: user.id,
+        agency_id: fallbackAgencyId,
+        role: fallbackRole,
+        full_name: fallbackName,
+        email: user.email,
+        phone: fallbackPhone,
+        is_active: true
+      }, { onConflict: 'id' })
+      .select('id, agency_id, role, full_name, email, phone, whatsapp, avatar_url, is_active, created_at')
       .maybeSingle();
 
-    if (profSelectError) {
-      throw new Error('Errore durante la lettura del profilo: ' + formatError(profSelectError));
+    if (insRes.data) {
+      profile = insRes.data;
+    } else {
+      profile = {
+        id: user.id,
+        agency_id: fallbackAgencyId,
+        role: fallbackRole,
+        full_name: fallbackName,
+        email: user.email,
+        phone: fallbackPhone,
+        whatsapp: null,
+        avatar_url: null,
+        is_active: true
+      };
     }
+  }
 
-    if (existingProfile && existingProfile.agency_id) {
-      return existingProfile;
+  if (profile.is_active === false) {
+    throw new Error('Questo account è stato disattivato dall’amministratore dell’agenzia.');
+  }
+
+  var agency = null;
+  if (profile.agency_id) {
+    var agRes = await window.sbClient
+      .from('agencies')
+      .select('*')
+      .eq('id', profile.agency_id)
+      .maybeSingle();
+
+    if (agRes.error) {
+      throw new Error(mapSupabaseErrorToItalian(agRes.error));
     }
+    agency = agRes.data || null;
+  }
 
-    const email = (meta.email || user.email || '').trim().toLowerCase();
-    const agencyName =
-      (meta.agencyName || user.user_metadata?.agency_name || '').trim() ||
-      (email ? `Agenzia ${email.split('@')[0]}` : 'Nuova Agenzia');
-    const vatNumber = ((meta.vatNumber || user.user_metadata?.vat_number || '') + '').trim().toUpperCase() || null;
-    const fullName =
-      (meta.fullName || user.user_metadata?.full_name || '').trim() ||
-      (email ? email.split('@')[0] : 'Referente Agenzia');
+  if (!agency && profile.role === 'agency_admin') {
+    var metaAg = user.user_metadata || {};
+    var agName = metaAg.agency_name || metaAg.ragione_sociale || ('Agenzia ' + (profile.full_name || user.email));
+    var agVat = metaAg.vat_number || metaAg.piva || ('PIVA-' + user.id.slice(0, 8).toUpperCase());
+    var agPhone = metaAg.agency_phone || profile.phone || null;
 
-    const { data: agencyRow, error: agencyError } = await sb
+    var createdAgRes = await window.sbClient
       .from('agencies')
       .insert({
-        name: agencyName,
-        vat_number: vatNumber,
-        contact_email: email,
-        status: 'active'
+        name: agName,
+        vat_number: agVat,
+        contact_email: user.email,
+        phone: agPhone
       })
-      .select('id')
+      .select('*')
       .single();
 
-    if (agencyError) {
-      throw new Error('Impossibile creare l’agenzia nel database: ' + formatError(agencyError));
-    }
-
-    const { data: profileRow, error: profileError } = await sb
-      .from('profiles')
-      .upsert(
-        {
-          id: user.id,
-          agency_id: agencyRow.id,
-          full_name: fullName,
-          email,
-          role: 'agency_admin',
-          is_active: true,
-          avatar_url: null
-        },
-        { onConflict: 'id' }
-      )
-      .select('id, agency_id, full_name, email, role, is_active, avatar_url')
-      .single();
-
-    if (profileError) {
-      throw new Error('Impossibile creare il profilo utente nel database: ' + formatError(profileError));
-    }
-
-    return profileRow;
-  }
-
-  async function registerNewAgency({ agencyName, vatNumber, fullName, email, password, address, phone }) {
-    const sb = resolveSupabaseClient();
-    const cleanEmail = (email || '').trim().toLowerCase();
-    const cleanAgencyName = (agencyName || '').trim();
-    const cleanVat = (vatNumber || '').trim().toUpperCase();
-    const cleanFullName = (fullName || '').trim();
-
-    if (!cleanAgencyName || !cleanFullName || !cleanEmail || !password) {
-      throw new Error('Compila tutti i campi obbligatori per registrare l’agenzia.');
-    }
-
-    const { data: authData, error: authError } = await sb.auth.signUp({
-      email: cleanEmail,
-      password,
-      options: {
-        data: {
-          role: 'agency_admin',
-          agency_name: cleanAgencyName,
-          vat_number: cleanVat,
-          full_name: cleanFullName,
-          address: (address || '').trim() || null,
-          phone: (phone || '').trim() || null
-        }
-      }
-    });
-
-    if (authError) {
-      throw new Error(formatError(authError));
-    }
-
-    const user = authData && authData.user ? authData.user : null;
-    if (!user) {
-      throw new Error('Registrazione non completata: utente non restituito da Supabase Auth.');
-    }
-
-    let profile = null;
-    if (authData.session) {
-      profile = await ensureAgencyAndProfileForUser(sb, user, {
-        agencyName: cleanAgencyName,
-        vatNumber: cleanVat,
-        fullName: cleanFullName,
-        email: cleanEmail
-      });
-
-      if ((address || phone) && profile && profile.agency_id) {
-        const updatePayload = {};
-        if (address) updatePayload.address = address.trim();
-        if (phone) updatePayload.phone = phone.trim();
-        if (Object.keys(updatePayload).length) {
-          await sb.from('agencies').update(updatePayload).eq('id', profile.agency_id);
-        }
-      }
-    }
-
-    return {
-      user,
-      profile,
-      requiresEmailConfirmation: !authData.session
-    };
-  }
-
-  async function loginUser(email, password) {
-    const sb = resolveSupabaseClient();
-    const cleanEmail = (email || '').trim().toLowerCase();
-
-    const { data: authData, error: authError } = await sb.auth.signInWithPassword({
-      email: cleanEmail,
-      password
-    });
-
-    if (authError) {
-      throw new Error(formatError(authError));
-    }
-
-    const user = authData && authData.user ? authData.user : null;
-    if (!user) {
-      throw new Error('Sessione non valida dopo l’accesso.');
-    }
-
-    const profile = await ensureAgencyAndProfileForUser(sb, user, { email: cleanEmail });
-
-    if (!ALLOWED_ROLES.includes(profile.role)) {
-      await sb.auth.signOut();
-      throw new Error('Ruolo account non autorizzato per questo portale.');
-    }
-
-    if (profile.is_active === false) {
-      await sb.auth.signOut();
-      throw new Error('Questo account è stato sospeso o disattivato dall’agenzia.');
-    }
-
-    const { data: agency, error: agencyError } = await sb
-      .from('agencies')
-      .select('id, name, vat_number, address, phone, contact_email, status, created_at')
-      .eq('id', profile.agency_id)
-      .single();
-
-    if (agencyError || !agency) {
-      await sb.auth.signOut();
-      throw new Error('Agenzia associata al profilo non trovata nel database.');
-    }
-
-    if (agency.status && agency.status !== 'active') {
-      await sb.auth.signOut();
-      throw new Error('L’agenzia associata a questo account non è attualmente attiva.');
-    }
-
-    const context = {
-      user,
-      profile,
-      agency,
-      role: profile.role
-    };
-
-    window.currentAuthContext = context;
-    return context;
-  }
-
-  async function getCurrentSessionContext() {
-    const sb = resolveSupabaseClient();
-    const { data, error } = await sb.auth.getSession();
-
-    if (error || !data || !data.session || !data.session.user) {
-      window.currentAuthContext = null;
-      return null;
-    }
-
-    const user = data.session.user;
-    const profile = await ensureAgencyAndProfileForUser(sb, user, { email: user.email });
-
-    if (!ALLOWED_ROLES.includes(profile.role) || profile.is_active === false) {
-      window.currentAuthContext = null;
-      return null;
-    }
-
-    const { data: agency } = await sb
-      .from('agencies')
-      .select('id, name, vat_number, address, phone, contact_email, status, created_at')
-      .eq('id', profile.agency_id)
-      .maybeSingle();
-
-    if (!agency || (agency.status && agency.status !== 'active')) {
-      window.currentAuthContext = null;
-      return null;
-    }
-
-    const context = {
-      user,
-      profile,
-      agency,
-      role: profile.role
-    };
-
-    window.currentAuthContext = context;
-    return context;
-  }
-
-  async function logoutUser() {
-    const sb = resolveSupabaseClient();
-    const { error } = await sb.auth.signOut();
-    window.currentAuthContext = null;
-    if (error) {
-      throw new Error(formatError(error));
-    }
-  }
-
-  async function sendPasswordResetEmail(email) {
-    const sb = resolveSupabaseClient();
-    const cleanEmail = (email || '').trim().toLowerCase();
-    const { error } = await sb.auth.resetPasswordForEmail(cleanEmail, {
-      redirectTo: window.location.origin + window.location.pathname
-    });
-
-    if (error) {
-      throw new Error(formatError(error));
-    }
-  }
-
-  function switchAuthTab(tab) {
-    const isLogin = tab === 'login';
-    document.getElementById('auth-login-form')?.classList.toggle('hidden', !isLogin);
-    document.getElementById('auth-register-form')?.classList.toggle('hidden', isLogin);
-    document.getElementById('auth-verify-box')?.classList.add('hidden');
-
-    const tabLogin = document.getElementById('auth-tab-login');
-    const tabReg = document.getElementById('auth-tab-register');
-    if (tabLogin) {
-      tabLogin.className = isLogin
-        ? 'py-2.5 rounded-xl text-xs font-extrabold transition bg-white text-ios-ink shadow-2xs'
-        : 'py-2.5 rounded-xl text-xs font-extrabold transition text-ios-muted hover:text-ios-ink';
-    }
-    if (tabReg) {
-      tabReg.className = !isLogin
-        ? 'py-2.5 rounded-xl text-xs font-extrabold transition bg-white text-ios-ink shadow-2xs'
-        : 'py-2.5 rounded-xl text-xs font-extrabold transition text-ios-muted hover:text-ios-ink';
-    }
-  }
-
-  function loadRememberedCredentials() {
-    try {
-      const raw = localStorage.getItem(REMEMBER_KEY);
-      if (!raw) return;
-      const data = JSON.parse(raw);
-      if (data && data.email) {
-        const emailEl = document.getElementById('login-email');
-        const remEl = document.getElementById('login-remember');
-        if (emailEl) emailEl.value = data.email;
-        if (remEl) remEl.checked = true;
-      }
-    } catch (e) {}
-  }
-
-  function saveRememberedCredentials(email, remember) {
-    try {
-      if (remember) {
-        localStorage.setItem(REMEMBER_KEY, JSON.stringify({ email }));
-      } else {
-        localStorage.removeItem(REMEMBER_KEY);
-      }
-    } catch (e) {}
-  }
-
-  async function applySupabaseSessionContext(sessionCtx) {
-    if (!sessionCtx || !sessionCtx.profile) return null;
-    const uiRole = sessionCtx.profile.role === 'agency_admin' ? 'admin' : sessionCtx.profile.role;
-    appState.session = {
-      role: uiRole,
-      agencyId: sessionCtx.profile.agency_id,
-      agentId: uiRole === 'agent' ? sessionCtx.profile.id : null
-    };
-    await syncWorkspaceIntoAppState();
-
-    document.documentElement.classList.remove('is-public-share-boot');
-    document.getElementById('view-public-welcome')?.classList.add('hidden');
-    window.isPublicShareMode = false;
-    window.publicShareAgentId = null;
-    if (typeof isPublicShareMode !== 'undefined') isPublicShareMode = false;
-    if (typeof publicShareAgentId !== 'undefined') publicShareAgentId = null;
-    if (typeof isAdminCatalogPreview !== 'undefined') isAdminCatalogPreview = false;
-
-    if (uiRole === 'agent') {
-      openCatalogScreen();
-    } else {
-      openBackendScreen();
-    }
-    return sessionCtx;
-  }
-
-  async function restorePortalSession() {
-    try {
-      if (typeof getCurrentSessionContext === 'function') {
-        return await getCurrentSessionContext();
-      }
-      if (!window.sbClient || !window.sbClient.auth) return null;
-      const { data, error } = await window.sbClient.auth.getSession();
-      if (error || !data?.session?.user) return null;
-      const user = data.session.user;
-      const { data: profile } = await window.sbClient
+    if (!createdAgRes.error && createdAgRes.data) {
+      agency = createdAgRes.data;
+      profile.agency_id = agency.id;
+      await window.sbClient
         .from('profiles')
-        .select('id, agency_id, full_name, email, role, is_active, avatar_url')
-        .eq('id', user.id)
-        .maybeSingle();
-      if (!profile || !profile.agency_id || profile.is_active === false) return null;
-      return { user, profile, role: profile.role };
-    } catch (err) {
-      console.warn('Ripristino sessione non riuscito:', err);
-      return null;
+        .update({ agency_id: agency.id, phone: profile.phone || agPhone })
+        .eq('id', user.id);
     }
   }
 
-  async function handleLoginSubmit(e) {
-    e.preventDefault();
-    const btn = document.getElementById('btn-auth-login-submit');
-    const email = document.getElementById('login-email').value.trim();
-    const password = document.getElementById('login-password').value;
-    const remember = document.getElementById('login-remember').checked;
-
-    const runAction = typeof window.runGuardedAction === 'function' ? window.runGuardedAction : async (b, fn) => fn();
-
-    await runAction(btn, async () => {
-      try {
-        const ctx = await loginUser(email, password);
-        saveRememberedCredentials(email, remember);
-        await applySupabaseSessionContext(ctx);
-      } catch (err) {
-        showToast(err.message || 'Errore durante l’accesso');
-      }
-    }, 'Accesso in corso...');
-  }
-
-  function openPasswordRecoveryModal() {
-    document.getElementById('rec-email').value = document.getElementById('login-email').value || '';
-    document.getElementById('rec-new-password').value = '';
-    document.getElementById('modal-password-recovery').classList.remove('hidden');
-  }
-
-  async function handlePasswordRecoverySubmit(e) {
-    e.preventDefault();
-    const targetEmail = document.getElementById('rec-email').value.trim();
-    if (!targetEmail || !window.sbClient) return;
-
-    const { error } = await window.sbClient.auth.resetPasswordForEmail(targetEmail, {
-      redirectTo: window.location.origin + window.location.pathname
-    });
-    if (error) {
-      showToast(mapSupabaseErrorToItalian(error));
-      return;
-    }
-    closeModal('modal-password-recovery');
-    showToast('Email di reimpostazione password inviata a ' + targetEmail);
-  }
-
-  function updatePasswordStrengthIndicator(pwd) {
-    const label = document.getElementById('reg-pwd-strength-label');
-    const bar = document.getElementById('reg-pwd-strength-bar');
-    if (!label || !bar) return;
-    if (!pwd || pwd.length < 8) {
-      label.textContent = 'Debole (minimo 8 caratteri)';
-      label.className = 'font-extrabold text-ios-red';
-      bar.className = 'h-full w-1/3 bg-ios-red transition-all duration-200';
-      return;
-    }
-    const hasUpper = /[A-Z]/.test(pwd);
-    const hasNum = /[0-9]/.test(pwd);
-    const hasSpec = /[^A-Za-z0-9]/.test(pwd);
-    const score = [pwd.length >= 10, hasUpper, hasNum, hasSpec].filter(Boolean).length;
-    if (score >= 3) {
-      label.textContent = 'Forte';
-      label.className = 'font-extrabold text-ios-greenDark';
-      bar.className = 'h-full w-full bg-ios-green transition-all duration-200';
-    } else {
-      label.textContent = 'Media';
-      label.className = 'font-extrabold text-ios-orange';
-      bar.className = 'h-full w-2/3 bg-ios-orange transition-all duration-200';
-    }
-  }
-
-  async function handleRegisterAgency(e) {
-    e.preventDefault();
-    const btn = document.getElementById('btn-auth-register-submit');
-    const name = document.getElementById('reg-ragione-sociale').value.trim();
-    const pivaRaw = document.getElementById('reg-piva').value.trim().toUpperCase().replace(/\s+/g, '');
-    const adminName = document.getElementById('reg-admin-fullname').value.trim();
-    const adminEmail = document.getElementById('reg-admin-email').value.trim();
-    const pwd = document.getElementById('reg-password').value;
-    const pwdConf = document.getElementById('reg-password-confirm').value;
-
-    if (!/^(IT)?\d{11}$/.test(pivaRaw)) {
-      showToast('Inserisci una Partita IVA valida (11 cifre o IT + 11 cifre)');
-      return;
-    }
-    if (pwd.length < 8) {
-      showToast('La password deve contenere almeno 8 caratteri');
-      return;
-    }
-    if (pwd !== pwdConf) {
-      showToast('Le password non coincidono');
-      return;
-    }
-
-    const runAction = typeof window.runGuardedAction === 'function' ? window.runGuardedAction : async (b, fn) => fn();
-
-    await runAction(btn, async () => {
-      try {
-        const res = await registerNewAgency({
-          agencyName: name,
-          vatNumber: pivaRaw,
-          fullName: adminName,
-          email: adminEmail,
-          password: pwd
-        });
-
-        if (res.requiresEmailConfirmation) {
-          document.getElementById('verify-target-email').textContent = adminEmail;
-          document.getElementById('verify-agency-name').textContent = name;
-          document.getElementById('auth-register-form').classList.add('hidden');
-          document.getElementById('auth-verify-box').classList.remove('hidden');
-          return;
-        }
-
-        if (res.profile && res.profile.agency_id) {
-          appState.session = {
-            role: 'admin',
-            agencyId: res.profile.agency_id,
-            agentId: null
-          };
-        }
-        await syncWorkspaceIntoAppState();
-        openBackendScreen();
-        showToast('Account Agenzia creato su Supabase! Ora crea il tuo primo catalogo.');
-      } catch (err) {
-        showToast(err.message || 'Errore durante la registrazione');
-      }
-    }, 'Creazione account...');
-  }
-
-  function cancelPendingVerification() {
-    appState.pendingAgencyId = null;
-    switchAuthTab('login');
-  }
-
-  async function logoutToAuth() {
-    try {
-      await logoutUser();
-    } catch (err) {
-      console.warn('Errore durante il logout:', err);
-    }
-    appState.session = null;
-    appState.agencies = [];
-    window.isPublicShareMode = false;
-    window.publicShareAgentId = null;
-    if (typeof isPublicShareMode !== 'undefined') isPublicShareMode = false;
-    if (typeof publicShareAgentId !== 'undefined') publicShareAgentId = null;
-    if (typeof isAdminCatalogPreview !== 'undefined') isAdminCatalogPreview = false;
-
-    document.documentElement.classList.remove('is-public-share-boot');
-    document.getElementById('view-backend')?.classList.add('hidden');
-    document.getElementById('view-catalog')?.classList.add('hidden');
-    document.getElementById('view-public-welcome')?.classList.add('hidden');
-    document.getElementById('view-auth')?.classList.remove('hidden');
-    loadRememberedCredentials();
-  }
-
-  const api = {
-    registerNewAgency,
-    ensureAgencyAndProfileForUser,
-    loginUser,
-    getCurrentSessionContext,
-    logoutUser,
-    sendPasswordResetEmail
+  window.currentAuthContext = {
+    user: user,
+    profile: profile,
+    agency: agency
   };
 
-  window.authModule = api;
-  window.registerNewAgency = registerNewAgency;
-  window.loginUser = loginUser;
-  window.getCurrentSessionContext = getCurrentSessionContext;
-  window.logoutUser = logoutUser;
-  window.sendPasswordResetEmail = sendPasswordResetEmail;
+  return window.currentAuthContext;
+}
 
-  window.switchAuthTab = switchAuthTab;
-  window.loadRememberedCredentials = loadRememberedCredentials;
-  window.saveRememberedCredentials = saveRememberedCredentials;
-  window.applySupabaseSessionContext = applySupabaseSessionContext;
-  window.restorePortalSession = restorePortalSession;
-  window.handleLoginSubmit = handleLoginSubmit;
-  window.openPasswordRecoveryModal = openPasswordRecoveryModal;
-  window.handlePasswordRecoverySubmit = handlePasswordRecoverySubmit;
-  window.updatePasswordStrengthIndicator = updatePasswordStrengthIndicator;
-  window.handleRegisterAgency = handleRegisterAgency;
-  window.cancelPendingVerification = cancelPendingVerification;
-  window.logoutToAuth = logoutToAuth;
-})();
+async function handleLoginSubmit(e) {
+  e.preventDefault();
+  if (!window.sbClient) {
+    showToast('Client Supabase non inizializzato.');
+    return;
+  }
+
+  var emailInput = document.getElementById('login-email');
+  var pwdInput = document.getElementById('login-password');
+  var submitBtn = document.getElementById('btn-auth-login-submit');
+
+  var email = (emailInput && emailInput.value ? emailInput.value : '').trim().toLowerCase();
+  var password = pwdInput ? pwdInput.value : '';
+
+  if (!email || !password) {
+    showToast('Inserisci email e password.');
+    return;
+  }
+
+  if (submitBtn) submitBtn.disabled = true;
+
+  try {
+    var signInRes = await window.sbClient.auth.signInWithPassword({
+      email: email,
+      password: password
+    });
+
+    if (signInRes.error) {
+      throw new Error(mapSupabaseErrorToItalian(signInRes.error));
+    }
+
+    var user = signInRes.data && signInRes.data.user;
+    if (!user) {
+      throw new Error('Accesso non riuscito: utente non trovato.');
+    }
+
+    savePendingVerificationToStorage(null);
+    pendingVerificationState = null;
+
+    await fetchUserProfileAndAgency(user);
+    await routeAuthenticatedUser(window.currentAuthContext);
+  } catch (err) {
+    showToast((err && err.message) || 'Errore durante l’accesso');
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+}
+
+async function handleRegisterAgency(e) {
+  e.preventDefault();
+  if (!window.sbClient) {
+    showToast('Client Supabase non inizializzato.');
+    return;
+  }
+
+  var ragioneSociale = (document.getElementById('reg-ragione-sociale') && document.getElementById('reg-ragione-sociale').value || '').trim();
+  var piva = (document.getElementById('reg-piva') && document.getElementById('reg-piva').value || '').trim().toUpperCase();
+  var adminFullName = (document.getElementById('reg-admin-fullname') && document.getElementById('reg-admin-fullname').value || '').trim();
+  var adminEmail = (document.getElementById('reg-admin-email') && document.getElementById('reg-admin-email').value || '').trim().toLowerCase();
+  var agencyPhone = (document.getElementById('reg-agency-phone') && document.getElementById('reg-agency-phone').value || '').trim() || null;
+  var adminPhone = (document.getElementById('reg-admin-phone') && document.getElementById('reg-admin-phone').value || '').trim() || null;
+  var password = (document.getElementById('reg-password') && document.getElementById('reg-password').value) || '';
+  var passwordConfirm = (document.getElementById('reg-password-confirm') && document.getElementById('reg-password-confirm').value) || '';
+  var submitBtn = document.getElementById('btn-auth-register-submit');
+
+  if (!ragioneSociale || !piva || !adminFullName || !adminEmail) {
+    showToast('Compila tutti i campi obbligatori dell’agenzia.');
+    return;
+  }
+  if (password.length < 8) {
+    showToast('La password deve contenere almeno 8 caratteri.');
+    return;
+  }
+  if (password !== passwordConfirm) {
+    showToast('Le password inserite non coincidono.');
+    return;
+  }
+
+  if (submitBtn) submitBtn.disabled = true;
+
+  try {
+    var signUpRes = await window.sbClient.auth.signUp({
+      email: adminEmail,
+      password: password,
+      options: {
+        emailRedirectTo: window.location.origin + window.location.pathname,
+        data: {
+          role: 'agency_admin',
+          full_name: adminFullName,
+          agency_name: ragioneSociale,
+          vat_number: piva,
+          agency_phone: agencyPhone,
+          admin_phone: adminPhone,
+          phone: adminPhone || agencyPhone
+        }
+      }
+    });
+
+    if (signUpRes.error) {
+      throw new Error(mapSupabaseErrorToItalian(signUpRes.error));
+    }
+
+    var data = signUpRes.data;
+
+    if (data && data.user && data.session) {
+      var agInsertRes = await window.sbClient
+        .from('agencies')
+        .insert({
+          name: ragioneSociale,
+          vat_number: piva,
+          contact_email: adminEmail,
+          phone: agencyPhone
+        })
+        .select('*')
+        .single();
+
+      if (!agInsertRes.error && agInsertRes.data) {
+        await window.sbClient
+          .from('profiles')
+          .upsert({
+            id: data.user.id,
+            agency_id: agInsertRes.data.id,
+            role: 'agency_admin',
+            full_name: adminFullName,
+            email: adminEmail,
+            phone: adminPhone || agencyPhone,
+            is_active: true
+          }, { onConflict: 'id' });
+      }
+
+      showToast('Account agenzia creato e attivato!');
+      await fetchUserProfileAndAgency(data.user);
+      await routeAuthenticatedUser(window.currentAuthContext);
+      return;
+    }
+
+    renderPendingVerificationBox({
+      email: adminEmail,
+      agencyName: ragioneSociale,
+      piva: piva,
+      adminFullName: adminFullName,
+      agencyPhone: agencyPhone,
+      adminPhone: adminPhone
+    });
+    showToast('Registrazione inviata: conferma l’email per attivare l’account.');
+  } catch (err) {
+    showToast((err && err.message) || 'Errore durante la registrazione dell’agenzia');
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+}
+
+function openPasswordRecoveryModal() {
+  var loginEmail = (document.getElementById('login-email') && document.getElementById('login-email').value || '').trim();
+  var recEmail = document.getElementById('rec-email');
+  if (recEmail && loginEmail) recEmail.value = loginEmail;
+  var modal = document.getElementById('modal-password-recovery');
+  if (modal) modal.classList.remove('hidden');
+}
+
+async function handlePasswordRecoverySubmit(e) {
+  e.preventDefault();
+  if (!window.sbClient) {
+    showToast('Client Supabase non inizializzato.');
+    return;
+  }
+
+  var email = (document.getElementById('rec-email') && document.getElementById('rec-email').value || '').trim().toLowerCase();
+  if (!email) {
+    showToast('Inserisci l’indirizzo email.');
+    return;
+  }
+
+  try {
+    var res = await window.sbClient.auth.resetPasswordForEmail(email, {
+      redirectTo: window.location.origin + window.location.pathname
+    });
+    if (res.error) {
+      throw new Error(mapSupabaseErrorToItalian(res.error));
+    }
+    closeModal('modal-password-recovery');
+    showToast('Email di ripristino password inviata a ' + email);
+  } catch (err) {
+    showToast((err && err.message) || 'Errore durante l’invio del link di ripristino');
+  }
+}
+
+async function logoutToAuth() {
+  try {
+    if (window.sbClient) {
+      await window.sbClient.auth.signOut();
+    }
+  } catch (_) {}
+
+  window.currentAuthContext = { user: null, profile: null, agency: null };
+  window.currentWorkspaceData = null;
+  if (typeof appState !== 'undefined') {
+    appState.session = null;
+  }
+  if (typeof isAdminCatalogPreview !== 'undefined') {
+    isAdminCatalogPreview = false;
+  }
+
+  var elBe = document.getElementById('view-backend');
+  var elCat = document.getElementById('view-catalog');
+  var elWelcome = document.getElementById('view-public-welcome');
+  var elDetail = document.getElementById('product-detail-overlay');
+  var elAuth = document.getElementById('view-auth');
+
+  if (elBe) elBe.classList.add('hidden');
+  if (elCat) elCat.classList.add('hidden');
+  if (elWelcome) elWelcome.classList.add('hidden');
+  if (elDetail) elDetail.classList.add('hidden');
+  if (elAuth) elAuth.classList.remove('hidden');
+
+  switchAuthTab('login');
+  if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+}
+
+window.DB_TO_UI_STATUS = DB_TO_UI_STATUS;
+window.showToast = showToast;
+window.closeModal = closeModal;
+window.mapSupabaseErrorToItalian = mapSupabaseErrorToItalian;
+window.switchAuthTab = switchAuthTab;
+window.updatePasswordStrengthIndicator = updatePasswordStrengthIndicator;
+window.handleLoginSubmit = handleLoginSubmit;
+window.handleRegisterAgency = handleRegisterAgency;
+window.openPasswordRecoveryModal = openPasswordRecoveryModal;
+window.handlePasswordRecoverySubmit = handlePasswordRecoverySubmit;
+window.logoutToAuth = logoutToAuth;
+window.fetchUserProfileAndAgency = fetchUserProfileAndAgency;
+window.renderPendingVerificationBox = renderPendingVerificationBox;
+window.cancelPendingVerification = cancelPendingVerification;
