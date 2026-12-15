@@ -1,5 +1,6 @@
 // ============================================================================
 // CATALOGO PUBBLICO / AGENTE, PAGINA TRANSITORIA & RICHIESTE COPIE
+// Dipendenze: js/supabase-client.js, js/tracking.js, js/auth.js
 // ============================================================================
 
 window.publicCatalogState = {
@@ -179,9 +180,17 @@ function openPublicWelcomeScreen(info) {
   var nameEl = document.getElementById('pub-welcome-agent-name');
   var agencyEl = document.getElementById('pub-welcome-agency-name');
   var catEl = document.getElementById('pub-welcome-catalog-name');
+  var contactsEl = document.getElementById('pub-welcome-agent-contacts');
+
   if (nameEl) nameEl.textContent = agent ? (agent.full_name || agent.name || 'Agente') : (agencyName || 'Catalogo Condiviso');
   if (agencyEl) agencyEl.textContent = agencyName || '';
   if (catEl) catEl.textContent = catalogName || 'Catalogo Editoriale';
+  if (contactsEl) {
+    var cParts = [];
+    if (agent && agent.phone) cParts.push('Tel: ' + agent.phone);
+    if (agent && agent.whatsapp) cParts.push('WhatsApp: ' + agent.whatsapp);
+    contactsEl.textContent = cParts.join(' • ');
+  }
 
   welcome.classList.remove('hidden');
   if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
@@ -371,15 +380,28 @@ function bindPillClicks(containerId, onSelect) {
   };
 }
 
+function dedupCaseInsensitive(values) {
+  var seen = new Set();
+  var out = [];
+  (values || []).forEach(function (v) {
+    var clean = String(v || '').trim();
+    var key = clean.toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(clean);
+  });
+  return out;
+}
+
 function populateCatalogFilters() {
   var ag = getCurrentAgency();
   var cat = getActiveCatalog(ag);
   var products = getScopedProductsForCurrentUser(ag, cat);
   var agent = getEffectivePerimeterAgent();
 
-  var allowedSectors = Array.from(new Set(products.map(function (p) { return p.sectorCategory; }).filter(Boolean)));
-  var allowedTypes = Array.from(new Set(products.map(function (p) { return p.productType; }).filter(Boolean)));
-  var allowedBrands = Array.from(new Set(products.map(function (p) { return p.brand; }).filter(Boolean)));
+  var allowedSectors = dedupCaseInsensitive(products.map(function (p) { return p.sectorCategory; }));
+  var allowedTypes = dedupCaseInsensitive(products.map(function (p) { return p.productType; }));
+  var allowedBrands = dedupCaseInsensitive(products.map(function (p) { return p.brand; }));
 
   if (agent) {
     var agentSectors = (agent.categories || []).filter(function (v) { return v && v !== '*'; });
@@ -457,8 +479,15 @@ function selectCatalogBrand(brand) {
 function updateAgentBanner() {
   var ag = getCurrentAgency();
   var agent = getActiveCatalogAgent() || (ag.agents && ag.agents[0]);
+  var pubAgency = (window.publicCatalogState && window.publicCatalogState.agency) ? window.publicCatalogState.agency : {};
+  var contactEmail = pubAgency.contact_email || ag.ordersEmail || ag.adminEmail || '';
+  var contactPhone = (agent && agent.phone) || pubAgency.contact_phone || pubAgency.phone || ag.phone || '';
+
   document.getElementById('cat-agent-banner-name').textContent = agent ? (agent.full_name || agent.name) : ag.name;
-  document.getElementById('cat-agent-banner-meta').textContent = 'Contatto diretto: ' + (ag.ordersEmail || ag.adminEmail || '');
+  var metaParts = [];
+  if (contactPhone) metaParts.push('Tel: ' + contactPhone);
+  if (contactEmail) metaParts.push(contactEmail);
+  document.getElementById('cat-agent-banner-meta').textContent = metaParts.length ? ('Contatto diretto: ' + metaParts.join(' • ')) : '';
 }
 
 function canOrderProduct(ag, prod) {
@@ -513,11 +542,11 @@ function renderCatalogProducts() {
   var q = (searchInput ? searchInput.value : '').trim().toLowerCase();
 
   var products = getScopedProductsForCurrentUser(ag, cat).filter(function (p) {
-    if (catalogSelectedSector !== 'Tutti' && p.sectorCategory !== catalogSelectedSector) return false;
-    if (catalogSelectedType !== 'Tutte' && p.productType !== catalogSelectedType) return false;
-    if (catalogSelectedBrand !== 'Tutti' && p.brand !== catalogSelectedBrand) return false;
+    if (catalogSelectedSector !== 'Tutti' && String(p.sectorCategory || '').toLowerCase() !== String(catalogSelectedSector).toLowerCase()) return false;
+    if (catalogSelectedType !== 'Tutte' && String(p.productType || '').toLowerCase() !== String(catalogSelectedType).toLowerCase()) return false;
+    if (catalogSelectedBrand !== 'Tutti' && String(p.brand || '').toLowerCase() !== String(catalogSelectedBrand).toLowerCase()) return false;
     if (q) {
-      var hay = [p.title, p.isbn, p.authors, p.brand, p.classes, p.sectorCategory, p.productType].join(' ').toLowerCase();
+      var hay = [p.title, p.isbn, p.authors, p.brand, p.classes, p.sectorCategory, p.productType, p.description].join(' ').toLowerCase();
       if (hay.indexOf(q) === -1) return false;
     }
     return true;
@@ -572,6 +601,42 @@ function shareFilteredCatalogView() {
   });
 }
 
+function renderProductExternalLinks(prod) {
+  var box = document.getElementById('detail-external-links-box');
+  var l1 = document.getElementById('detail-ext-link-1');
+  var l1Lbl = document.getElementById('detail-ext-link-1-label');
+  var l2 = document.getElementById('detail-ext-link-2');
+  var l2Lbl = document.getElementById('detail-ext-link-2-label');
+  if (!box || !l1 || !l2) return;
+
+  var ext = (prod && prod.externalLinks) ? prod.externalLinks : {};
+  var url1 = String(ext.link1Url || '').trim();
+  var url2 = String(ext.link2Url || '').trim();
+
+  var has1 = Boolean(url1 && /^https?:\/\//i.test(url1));
+  var has2 = Boolean(url2 && /^https?:\/\//i.test(url2));
+
+  if (has1) {
+    l1.href = url1;
+    if (l1Lbl) l1Lbl.textContent = ext.link1Label || 'Link Esterno 1';
+    l1.classList.remove('hidden');
+  } else {
+    l1.href = '#';
+    l1.classList.add('hidden');
+  }
+
+  if (has2) {
+    l2.href = url2;
+    if (l2Lbl) l2Lbl.textContent = ext.link2Label || 'Link Esterno 2';
+    l2.classList.remove('hidden');
+  } else {
+    l2.href = '#';
+    l2.classList.add('hidden');
+  }
+
+  box.classList.toggle('hidden', !(has1 || has2));
+}
+
 function openProductDetail(prodId) {
   var ag = getCurrentAgency();
   var cat = getActiveCatalog(ag);
@@ -590,6 +655,8 @@ function openProductDetail(prodId) {
   document.getElementById('detail-authors').textContent = prod.authors || '';
   document.getElementById('detail-isbn').textContent = prod.isbn || '—';
   document.getElementById('detail-description').textContent = prod.description || '';
+
+  renderProductExternalLinks(prod);
 
   var orderable = canOrderProduct(ag, prod);
   document.getElementById('detail-order-cta-box').classList.toggle('hidden', !orderable);
@@ -770,13 +837,15 @@ async function submitOrderRequest(e) {
 function openAgentContactModal(withBookContext) {
   var ag = getCurrentAgency();
   var agent = getActiveCatalogAgent() || (ag.agents && ag.agents[0]);
+  var pubAgency = (window.publicCatalogState && window.publicCatalogState.agency) ? window.publicCatalogState.agency : {};
+
   var name = agent ? (agent.full_name || agent.name) : ag.name;
-  var phone = agent ? agent.phone : (ag.phone || '');
-  var wa = agent ? agent.whatsapp : '';
-  var email = (agent && agent.email) || ag.ordersEmail || ag.adminEmail;
+  var phone = (agent && agent.phone) || pubAgency.contact_phone || pubAgency.phone || ag.phone || '';
+  var wa = (agent && agent.whatsapp) || (agent && agent.phone) || pubAgency.contact_phone || pubAgency.phone || '';
+  var email = (agent && agent.email) || pubAgency.contact_email || ag.ordersEmail || ag.adminEmail || '';
 
   document.getElementById('contact-agent-name').textContent = name;
-  document.getElementById('contact-agent-zones').textContent = 'Referente catalogo';
+  document.getElementById('contact-agent-zones').textContent = ag.name ? ('Agenzia: ' + ag.name) : 'Referente catalogo';
 
   var bookTitle = withBookContext ? document.getElementById('detail-title').textContent : '';
   var rawMsg = bookTitle
@@ -791,7 +860,9 @@ function openAgentContactModal(withBookContext) {
   }
   if (wa) {
     var waNum = String(wa).replace(/[^\d]/g, '');
-    actions.push('<a href="https://wa.me/' + escAttr(waNum) + '?text=' + escAttr(msg) + '" target="_blank" rel="noopener noreferrer" class="w-full py-3 rounded-2xl bg-ios-green text-white font-extrabold text-xs text-center">Scrivi su WhatsApp</a>');
+    if (waNum) {
+      actions.push('<a href="https://wa.me/' + escAttr(waNum) + '?text=' + escAttr(msg) + '" target="_blank" rel="noopener noreferrer" class="w-full py-3 rounded-2xl bg-ios-green text-white font-extrabold text-xs text-center">Scrivi su WhatsApp</a>');
+    }
   }
   if (email) {
     actions.push('<a href="mailto:' + escAttr(email) + '?subject=Richiesta%20Catalogo&body=' + escAttr(msg) + '" class="w-full py-3 rounded-2xl bg-ios-bg border border-ios-hairline text-ios-ink font-extrabold text-xs text-center">Invia Email (' + escText(email) + ')</a>');
