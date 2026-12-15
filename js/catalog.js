@@ -977,7 +977,7 @@ function openAgentContactModal(withBookContext) {
       });
     }
   };
-  var modal = document.getElementById('modal-agent-contact');
+ var modal = document.getElementById('modal-agent-contact');
   if (modal) modal.classList.remove('hidden');
 }
 
