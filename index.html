@@ -1,3 +1,19 @@
+Ecco l'elenco dei file HTML/JS coinvolti, cosa aggiorno in ciascuno e **il primo file completo (`index.html`)** — generiamo un codice per volta come richiesto.
+
+### File coinvolti e sintesi aggiornamenti
+
+* **`index.html`**: aggiunge campi telefono/WhatsApp in registrazione/profilo agenzia, magazzino e agenti; rimuove il campo testo ridondante "Nome Marchio" nel prodotto lasciando la select dall'archivio (più creazione rapida marchio); aggiunge i 2 link esterni nella scheda prodotto (configurabili e visibili nel dettaglio); aggiunge la modale generica di conferma eliminazione (`#modal-confirm-delete`) e include `js/staff-accounts.js`.
+* **`js/backend.js`**: invia payload completo (`id`, `mode`, `agency_id`, `role`, `full_name`, `email`, `is_active`, `avatar_url`, `phone`, `whatsapp`, `catalog_ids`, `brand_ids`, `sectors`, e `password` solo se >= 6 caratteri) a `create-staff-user`, estrae `data.error` in caso di errore, gestisce normalizzazione/duplicati `agency_brands` (`uq_agency_brands_agency_lower_name`), legge/scrive `description` come colonna su `products` preservando `images_json` (copertine, ISBN, meta, link esterni) e usa la modale di conferma per prodotto, agente e magazzino.
+* **`js/catalog.js`**: applica il filtro combinato sul perimetro agente (`brand_ids`/`brands`, settori, tipologie) sia per l'agente loggato sia per il link pubblico con agente (`get_public_catalog_share` / `submit_public_copy_request`), deduplica case-insensitive i marchi/pillole (risolvendo doppioni tipo `Cetem` / `CETEM`), espone i recapiti (`phone`, `whatsapp`, `avatar_url`) e renderizza i 2 pulsanti link esterni nel dettaglio prodotto.
+
+
+* **`js/app.js`**, **`js/auth.js`**, **`js/staff-accounts.js`**, **`js/supabase-client.js`**, **`js/tracking.js`**: allineano mappatura profili/agenzia/prodotti (`description`, `phone`, `whatsapp`, `avatar_url`, `brand_ids`, `sectors`), gestione errori Edge Function e parametri URL del catalogo condiviso.
+
+---
+
+### 1. `index.html`
+
+```html
 <!DOCTYPE html>
 <html lang="it">
 <head>
@@ -57,8 +73,8 @@
 <body class="bg-ios-bg text-ios-ink min-h-dvh">
 
   <!-- =======================================================================
-1. SCHERMATA AUTH & ONBOARDING (LOGIN UNICO / REGISTRAZIONE AGENZIA)
-  ======================================================================== -->
+       1. SCHERMATA AUTH & ONBOARDING (LOGIN UNICO / REGISTRAZIONE AGENZIA)
+       ======================================================================= -->
   <section id="view-auth" class="min-h-dvh flex flex-col justify-between max-w-lg mx-auto px-4 py-6">
     <div class="space-y-4">
       <div class="text-center pt-2 pb-1">
@@ -154,6 +170,17 @@
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div>
+            <label for="reg-agency-phone" class="block text-xs font-bold text-ios-ink mb-1">Telefono Agenzia</label>
+            <input id="reg-agency-phone" type="tel" placeholder="Es. +39 0733 123456" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5 focus:outline-none focus:border-ios-blue" />
+          </div>
+          <div>
+            <label for="reg-admin-phone" class="block text-xs font-bold text-ios-ink mb-1">Telefono / Cellulare Admin</label>
+            <input id="reg-admin-phone" type="tel" placeholder="Es. +39 333 1234567" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5 focus:outline-none focus:border-ios-blue" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
             <label for="reg-password" class="block text-xs font-bold text-ios-ink mb-1">Password (min. 8 caratteri) *</label>
             <input id="reg-password" type="password" required minlength="8" oninput="updatePasswordStrengthIndicator(this.value)" placeholder="Almeno 8 caratteri" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5 focus:outline-none focus:border-ios-blue" />
           </div>
@@ -201,8 +228,8 @@
   </section>
 
   <!-- =======================================================================
-1B. PAGINA TRANSITORIA CONDIVISIONE PUBBLICA (FOTO AGENTE + CATALOGO + ENTRA)
-  ======================================================================== -->
+       1B. PAGINA TRANSITORIA CONDIVISIONE PUBBLICA (FOTO AGENTE + CATALOGO + ENTRA)
+       ======================================================================= -->
   <section id="view-public-welcome" class="hidden min-h-dvh flex items-center justify-center max-w-md mx-auto px-4 py-8">
     <div class="w-full bg-white rounded-3xl border border-ios-sep p-6 text-center space-y-4 shadow-2xs">
       <div class="flex justify-center">
@@ -215,6 +242,7 @@
       <div class="space-y-1">
         <div id="pub-welcome-agency-name" class="text-[11px] font-bold uppercase tracking-wider text-ios-muted"></div>
         <h2 id="pub-welcome-agent-name" class="text-lg font-black text-ios-ink">Referente Catalogo</h2>
+        <div id="pub-welcome-agent-contacts" class="text-[11px] font-semibold text-ios-muted"></div>
       </div>
 
       <div class="bg-ios-bg rounded-2xl p-3.5 border border-ios-sep">
@@ -234,8 +262,8 @@
   </section>
 
   <!-- =======================================================================
-2. PANNELLO BACK-END AGENZIA / MAGAZZINO (BACK-OFFICE)
-  ======================================================================== -->
+       2. PANNELLO BACK-END AGENZIA / MAGAZZINO (BACK-OFFICE)
+       ======================================================================= -->
   <section id="view-backend" class="hidden min-h-dvh max-w-4xl mx-auto px-4 py-5 space-y-4">
     <header class="bg-white rounded-3xl border border-ios-sep p-4 flex flex-wrap items-center justify-between gap-3 shadow-2xs">
       <div class="min-w-0">
@@ -358,7 +386,7 @@
         <div>
           <span class="text-[10px] font-extrabold uppercase tracking-wider text-ios-blue bg-blue-50 px-2 py-0.5 rounded-full">3. Marchi Editoriali</span>
           <h3 class="text-sm font-black text-ios-ink mt-1">Archivio Marchi Agenzia</h3>
-          <p class="text-[11px] text-ios-muted">Crea nuovi marchi ex novo anche senza prodotti associati per renderli subito selezionabili in prodotti e agenti</p>
+          <p class="text-[11px] text-ios-muted">Crea nuovi marchi ex novo (senza doppioni maiuscole/minuscole) per renderli selezionabili in prodotti e agenti</p>
         </div>
         <form onsubmit="addAgencyBrand(event)" class="flex items-center gap-1.5 max-w-md">
           <input id="be-new-brand-input" type="text" placeholder="Nuovo marchio (es. Mondadori Scuola)" class="flex-1 text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2 focus:outline-none focus:border-ios-blue" />
@@ -426,7 +454,7 @@
     <!-- TAB 4: CLOUD & PROFILO -->
     <div id="be-panel-settings" class="hidden space-y-4">
       <form onsubmit="saveAgencySettings(event)" class="bg-white rounded-3xl border border-ios-sep p-4 space-y-3 shadow-2xs">
-        <h3 class="text-sm font-black text-ios-ink">Dati Agenzia &amp; Email Ordini</h3>
+        <h3 class="text-sm font-black text-ios-ink">Dati Agenzia, Recapiti &amp; Email Ordini</h3>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div>
             <label class="block text-xs font-bold text-ios-ink mb-1">Ragione Sociale</label>
@@ -435,6 +463,14 @@
           <div>
             <label class="block text-xs font-bold text-ios-ink mb-1">Partita IVA (P.IVA)</label>
             <input id="set-agency-piva" type="text" required class="w-full text-xs font-mono uppercase bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-ios-ink mb-1">Telefono Agenzia</label>
+            <input id="set-agency-phone" type="tel" placeholder="Es. +39 0733 123456" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-ios-ink mb-1">Telefono Admin</label>
+            <input id="set-admin-phone" type="tel" placeholder="Es. +39 333 1234567" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
           </div>
           <div>
             <label class="block text-xs font-bold text-ios-ink mb-1">Referente Admin</label>
@@ -460,7 +496,7 @@
             <h3 class="text-sm font-black text-ios-ink">Account Magazzino &amp; Password</h3>
             <p class="text-[11px] text-ios-muted">Accede esclusivamente alla sezione <strong>Analisi &amp; Ordini</strong> per preparare e aggiornare gli ordini</p>
           </div>
-          <button id="wh-delete-btn" type="button" onclick="deleteWarehouseAccount()" class="hidden text-xs font-bold text-ios-red bg-red-50 px-2.5 py-1.5 rounded-xl border border-red-200">
+          <button id="wh-delete-btn" type="button" onclick="confirmDeleteWarehouseAccount()" class="hidden text-xs font-bold text-ios-red bg-red-50 px-2.5 py-1.5 rounded-xl border border-red-200">
             Rimuovi Account
           </button>
         </div>
@@ -474,12 +510,20 @@
             <input id="wh-email" type="email" required placeholder="magazzino@tuaagenzia.it" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
           </div>
           <div>
-            <label class="block text-xs font-bold text-ios-ink mb-1">Password Accesso Magazzino (min. 8 car.)</label>
-            <input id="wh-password" type="text" minlength="8" placeholder="Password magazzino" class="w-full text-xs font-mono bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
+            <label class="block text-xs font-bold text-ios-ink mb-1">Telefono Magazzino</label>
+            <input id="wh-phone" type="tel" placeholder="Es. +39 0733 654321" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-ios-ink mb-1">WhatsApp Magazzino</label>
+            <input id="wh-whatsapp" type="tel" placeholder="Es. +39 333 6543210" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-ios-ink mb-1">Password Accesso Magazzino (min. 6 car.)</label>
+            <input id="wh-password" type="password" minlength="6" placeholder="Lascia vuoto per non cambiare" class="w-full text-xs font-mono bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
           </div>
           <div>
             <label class="block text-xs font-bold text-ios-ink mb-1">Conferma Password</label>
-            <input id="wh-password-confirm" type="text" minlength="8" placeholder="Ripeti password" class="w-full text-xs font-mono bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
+            <input id="wh-password-confirm" type="password" minlength="6" placeholder="Ripeti password" class="w-full text-xs font-mono bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
           </div>
         </div>
         <button type="submit" class="bg-ios-blue hover:bg-ios-blueDark text-white font-bold text-xs px-4 py-2.5 rounded-xl">
@@ -490,7 +534,7 @@
       <div class="bg-white rounded-3xl border border-ios-sep p-4 space-y-3 shadow-2xs">
         <div>
           <h3 class="text-sm font-black text-ios-ink">Gestione Password Agenti</h3>
-          <p class="text-[11px] text-ios-muted">Stato degli agenti collegati all'agenzia su Supabase</p>
+          <p class="text-[11px] text-ios-muted">Stato e recapiti degli agenti collegati all'agenzia su Supabase</p>
         </div>
         <div id="set-agents-passwords-list" class="space-y-2"></div>
       </div>
@@ -498,8 +542,8 @@
   </section>
 
   <!-- =======================================================================
-3. VISTA CATALOGO FRONT-OFFICE PULITA
-  ======================================================================== -->
+       3. VISTA CATALOGO FRONT-OFFICE PULITA
+       ======================================================================= -->
   <section id="view-catalog" class="hidden min-h-dvh max-w-4xl mx-auto pb-16">
     <div id="cat-admin-preview-bar" class="hidden bg-ios-ink text-white px-4 py-2 flex items-center justify-between text-xs">
       <span class="font-semibold truncate">Modalità Anteprima Admin • <strong id="cat-preview-agency-name"></strong></span>
@@ -564,8 +608,8 @@
   </section>
 
   <!-- =======================================================================
-4. SCHEDA PRODOTTO
-  ======================================================================== -->
+       4. SCHEDA PRODOTTO
+       ======================================================================= -->
   <div id="product-detail-overlay" class="hidden fixed inset-0 z-40 bg-ios-bg overflow-y-auto">
     <div class="max-w-2xl mx-auto min-h-dvh flex flex-col">
       <header class="sticky top-0 z-10 frosted border-b border-ios-sep px-4 py-3 flex items-center justify-between">
@@ -609,6 +653,18 @@
             <button type="button" onclick="copyDetailIsbn()" class="text-ios-blue font-bold">Copia ISBN</button>
           </div>
           <p id="detail-description" class="text-xs text-ios-ink leading-relaxed pt-1"></p>
+
+          <!-- 2 Pulsanti Link Esterni Prodotto -->
+          <div id="detail-external-links-box" class="hidden pt-2.5 border-t border-ios-sep grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <a id="detail-ext-link-1" href="#" target="_blank" rel="noopener noreferrer" class="hidden w-full py-2.5 px-3 rounded-2xl bg-ios-bg hover:bg-blue-50 border border-ios-hairline text-ios-blue font-extrabold text-xs flex items-center justify-center gap-1.5 transition">
+              <i data-lucide="external-link" class="w-3.5 h-3.5 shrink-0"></i>
+              <span id="detail-ext-link-1-label" class="truncate">Link Esterno 1</span>
+            </a>
+            <a id="detail-ext-link-2" href="#" target="_blank" rel="noopener noreferrer" class="hidden w-full py-2.5 px-3 rounded-2xl bg-ios-bg hover:bg-blue-50 border border-ios-hairline text-ios-blue font-extrabold text-xs flex items-center justify-center gap-1.5 transition">
+              <i data-lucide="external-link" class="w-3.5 h-3.5 shrink-0"></i>
+              <span id="detail-ext-link-2-label" class="truncate">Link Esterno 2</span>
+            </a>
+          </div>
         </div>
 
         <div class="bg-white rounded-3xl border border-ios-sep p-4 flex items-center justify-between gap-2 shadow-2xs">
@@ -642,8 +698,8 @@
   </div>
 
   <!-- =======================================================================
-5. MODALI
-  ======================================================================== -->
+       5. MODALI
+       ======================================================================= -->
   <div id="modal-catalog-form" class="hidden fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4">
     <form onsubmit="saveAgencyCatalogModal(event)" class="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-3">
       <div class="flex items-center justify-between">
@@ -675,6 +731,27 @@
           No
         </button>
         <button type="button" onclick="confirmDeleteCurrentCatalog()" class="py-2.5 rounded-2xl bg-ios-red hover:opacity-95 text-white font-extrabold text-xs">
+          Sì
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modale Conferma Eliminazione Generica (Prodotto / Agente / Magazzino) -->
+  <div id="modal-confirm-delete" class="hidden fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+    <div class="bg-white w-full max-w-sm rounded-3xl p-5 space-y-4 text-center shadow-xl">
+      <div class="w-12 h-12 rounded-2xl bg-red-50 text-ios-red flex items-center justify-center mx-auto">
+        <i data-lucide="alert-triangle" class="w-6 h-6"></i>
+      </div>
+      <div class="space-y-1">
+        <h3 class="text-base font-black text-ios-ink">Sei sicuro di voler cancellare?</h3>
+        <p id="modal-confirm-delete-message" class="text-xs text-ios-muted">Conferma per procedere con l'operazione.</p>
+      </div>
+      <div class="grid grid-cols-2 gap-2.5 pt-1">
+        <button type="button" onclick="closeGenericDeleteModal()" class="py-2.5 rounded-2xl bg-ios-bg hover:bg-slate-200 text-ios-ink font-extrabold text-xs border border-ios-hairline">
+          No
+        </button>
+        <button id="modal-confirm-delete-yes-btn" type="button" class="py-2.5 rounded-2xl bg-ios-red hover:opacity-95 text-white font-extrabold text-xs">
           Sì
         </button>
       </div>
@@ -759,6 +836,7 @@
     </div>
   </div>
 
+  <!-- Modale Prodotto Back-End -->
   <div id="modal-be-product" class="hidden fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4">
     <form onsubmit="saveBackendProduct(event)" class="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 space-y-3 max-h-[92dvh] overflow-y-auto">
       <div class="flex items-center justify-between">
@@ -767,18 +845,17 @@
       </div>
       <input type="hidden" id="be-prod-id" />
 
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <div>
           <label class="block text-xs font-bold text-ios-ink mb-1">ISBN *</label>
           <input id="be-prod-isbn" type="text" required class="w-full text-xs font-mono bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
         </div>
         <div>
-          <label for="be-prod-brand-select" class="block text-xs font-bold text-ios-ink mb-1">Marchio (Archivio)</label>
-          <select id="be-prod-brand-select" onchange="const opt=this.selectedOptions[0]; if(opt&&opt.value){document.getElementById('be-prod-brand').value=opt.textContent;}" class="w-full text-xs font-semibold bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5"></select>
-        </div>
-        <div>
-          <label for="be-prod-brand" class="block text-xs font-bold text-ios-ink mb-1">Nome Marchio *</label>
-          <input id="be-prod-brand" type="text" required placeholder="Es. ELi" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
+          <div class="flex items-center justify-between mb-1">
+            <label for="be-prod-brand-select" class="block text-xs font-bold text-ios-ink">Marchio *</label>
+            <button type="button" onclick="quickCreateBrandFromProductModal()" class="text-[10px] font-extrabold text-ios-blue hover:underline">+ Nuovo marchio</button>
+          </div>
+          <select id="be-prod-brand-select" required class="w-full text-xs font-semibold bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5"></select>
         </div>
       </div>
 
@@ -850,6 +927,31 @@
         </div>
       </div>
 
+      <!-- 2 Link Esterni Prodotto -->
+      <div class="bg-ios-bg rounded-2xl border border-ios-sep p-3 space-y-2">
+        <div class="text-xs font-bold text-ios-ink">Pulsanti Link Esterni (Scheda Prodotto)</div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div>
+            <label for="be-prod-ext1-label" class="block text-[11px] font-bold text-ios-muted mb-1">Etichetta Link 1</label>
+            <input id="be-prod-ext1-label" type="text" placeholder="Es. Sfoglia online" class="w-full text-xs bg-white border border-ios-hairline rounded-xl px-2.5 py-2" />
+          </div>
+          <div class="sm:col-span-2">
+            <label for="be-prod-ext1-url" class="block text-[11px] font-bold text-ios-muted mb-1">URL Link Esterno 1 (https://...)</label>
+            <input id="be-prod-ext1-url" type="url" placeholder="https://..." class="w-full text-xs bg-white border border-ios-hairline rounded-xl px-2.5 py-2" />
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div>
+            <label for="be-prod-ext2-label" class="block text-[11px] font-bold text-ios-muted mb-1">Etichetta Link 2</label>
+            <input id="be-prod-ext2-label" type="text" placeholder="Es. Risorse docenti" class="w-full text-xs bg-white border border-ios-hairline rounded-xl px-2.5 py-2" />
+          </div>
+          <div class="sm:col-span-2">
+            <label for="be-prod-ext2-url" class="block text-[11px] font-bold text-ios-muted mb-1">URL Link Esterno 2 (https://...)</label>
+            <input id="be-prod-ext2-url" type="url" placeholder="https://..." class="w-full text-xs bg-white border border-ios-hairline rounded-xl px-2.5 py-2" />
+          </div>
+        </div>
+      </div>
+
       <div>
         <label class="block text-xs font-bold text-ios-ink mb-1">Descrizione</label>
         <textarea id="be-prod-desc" rows="2" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2"></textarea>
@@ -908,10 +1010,21 @@
         </div>
       </div>
 
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div>
+          <label for="be-agent-phone" class="block text-xs font-bold text-ios-ink mb-1">Telefono</label>
+          <input id="be-agent-phone" type="tel" placeholder="Es. +39 333 1234567" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
+        </div>
+        <div>
+          <label for="be-agent-whatsapp" class="block text-xs font-bold text-ios-ink mb-1">WhatsApp</label>
+          <input id="be-agent-whatsapp" type="tel" placeholder="Es. +39 333 1234567" class="w-full text-xs bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
+        </div>
+      </div>
+
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
         <div>
-          <label class="block text-xs font-bold text-ios-ink mb-1">Password Accesso (min. 8 car.)</label>
-          <input id="be-agent-password" type="password" minlength="8" placeholder="Lascia vuoto per non cambiare in modifica" class="w-full text-xs font-mono bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
+          <label class="block text-xs font-bold text-ios-ink mb-1">Password Accesso (min. 6 car.)</label>
+          <input id="be-agent-password" type="password" minlength="6" placeholder="Lascia vuoto per non cambiare in modifica" class="w-full text-xs font-mono bg-ios-bg border border-ios-hairline rounded-xl px-3 py-2.5" />
         </div>
         <label class="flex items-center gap-2 cursor-pointer select-none text-xs font-bold text-ios-ink pt-4">
           <input id="be-agent-is-active" type="checkbox" checked class="w-4 h-4 rounded accent-ios-blue" />
@@ -992,3 +1105,7 @@
   <script src="js/app.js"></script>
 </body>
 </html>
+
+```
+
+Dimmi pure quando sei pronto per il prossimo file (es. **`js/backend.js`** o **`js/catalog.js`**).
