@@ -71,9 +71,18 @@ function escText(val) {
     .replace(/>/g, '&gt;');
 }
 
+function formatCatalogError(err, fallbackMsg) {
+  if (!err) return fallbackMsg || 'Si è verificato un errore.';
+  if (typeof window.mapSupabaseErrorToItalian === 'function') {
+    return window.mapSupabaseErrorToItalian(err);
+  }
+  return (typeof err === 'string' ? err : (err.message || err.error_description)) || fallbackMsg || 'Si è verificato un errore.';
+}
+
 async function loadPublicCatalogShareRpc(opts) {
   var params = opts || {};
-  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
+  var sb = window.sbClient || (typeof window.getSupabaseClient === 'function' ? window.getSupabaseClient() : null);
+  if (!sb) throw new Error('Client Supabase non inizializzato.');
 
   var resolvedCatalogId = params.catalogId && isUuid(params.catalogId) ? String(params.catalogId).trim() : null;
   var resolvedSlug = params.slug ? String(params.slug).trim() : null;
@@ -83,14 +92,14 @@ async function loadPublicCatalogShareRpc(opts) {
   var resolvedAgencyId = params.agencyId && isUuid(params.agencyId) ? String(params.agencyId).trim() : null;
   var resolvedAgentId = params.agentId && isUuid(params.agentId) ? String(params.agentId).trim() : null;
 
-  var res = await window.sbClient.rpc('get_public_catalog_share', {
+  var res = await sb.rpc('get_public_catalog_share', {
     p_agency_id: resolvedAgencyId,
     p_catalog_id: resolvedCatalogId,
     p_agent_id: resolvedAgentId,
     p_slug: resolvedSlug
   });
 
-  if (res.error) throw new Error(mapSupabaseErrorToItalian(res.error));
+  if (res.error) throw new Error(formatCatalogError(res.error));
   if (!res.data) return null;
 
   window.publicCatalogState = {
@@ -104,18 +113,20 @@ async function loadPublicCatalogShareRpc(opts) {
 }
 
 async function loadPublicProductByRpc(productId) {
-  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
+  var sb = window.sbClient || (typeof window.getSupabaseClient === 'function' ? window.getSupabaseClient() : null);
+  if (!sb) throw new Error('Client Supabase non inizializzato.');
   var cleanId = String(productId || '').trim();
   if (!isUuid(cleanId)) throw new Error('Identificativo prodotto non valido.');
 
-  var res = await window.sbClient.rpc('get_public_product', { p_product_id: cleanId });
-  if (res.error) throw new Error(mapSupabaseErrorToItalian(res.error));
+  var res = await sb.rpc('get_public_product', { p_product_id: cleanId });
+  if (res.error) throw new Error(formatCatalogError(res.error));
   return res.data || null;
 }
 
 async function submitProductCopyOrder(orderParams) {
   var p = orderParams || {};
-  if (!window.sbClient) throw new Error('Client Supabase non inizializzato.');
+  var sb = window.sbClient || (typeof window.getSupabaseClient === 'function' ? window.getSupabaseClient() : null);
+  if (!sb) throw new Error('Client Supabase non inizializzato.');
 
   var cleanQty = Number(p.quantity || 0);
   var cleanCustomer = String(p.customerName || '').trim();
@@ -131,7 +142,7 @@ async function submitProductCopyOrder(orderParams) {
     : ((p.agentId && isUuid(p.agentId)) ? String(p.agentId).trim() : ((publicShareAgentId && isUuid(publicShareAgentId)) ? String(publicShareAgentId).trim() : null));
 
   if (isPublicShareMode && !authUser) {
-    var rpcRes = await window.sbClient.rpc('submit_public_copy_request', {
+    var rpcRes = await sb.rpc('submit_public_copy_request', {
       p_product_id: p.productId,
       p_quantity: Math.floor(cleanQty),
       p_customer_name: cleanCustomer,
@@ -139,7 +150,7 @@ async function submitProductCopyOrder(orderParams) {
       p_notes: String(p.notes || '').trim() || null,
       p_agent_id: resolvedAgentId
     });
-    if (rpcRes.error) throw new Error(mapSupabaseErrorToItalian(rpcRes.error));
+    if (rpcRes.error) throw new Error(formatCatalogError(rpcRes.error));
     return { id: rpcRes.data, public_copy_request: true };
   }
 
@@ -154,8 +165,8 @@ async function submitProductCopyOrder(orderParams) {
     status: 'new'
   };
 
-  var insRes = await window.sbClient.from('orders').insert(payload).select('*').single();
-  if (insRes.error) throw new Error(mapSupabaseErrorToItalian(insRes.error));
+  var insRes = await sb.from('orders').insert(payload).select('*').single();
+  if (insRes.error) throw new Error(formatCatalogError(insRes.error));
   return insRes.data;
 }
 
@@ -370,10 +381,14 @@ function openCatalogScreen() {
   }
 
   var activeAgent = getActiveCatalogAgent();
-  document.getElementById('cat-header-title').textContent = safeLabel(ag.name) || 'Catalogo Editoriale';
-  document.getElementById('cat-header-subtitle').textContent = activeAgent
-    ? ('Catalogo • Agente: ' + (safeLabel(activeAgent.full_name || activeAgent.name) || 'Agente'))
-    : 'Catalogo';
+  var headerTitle = document.getElementById('cat-header-title');
+  var headerSub = document.getElementById('cat-header-subtitle');
+  if (headerTitle) headerTitle.textContent = safeLabel(ag.name) || 'Catalogo Editoriale';
+  if (headerSub) {
+    headerSub.textContent = activeAgent
+      ? ('Catalogo • Agente: ' + (safeLabel(activeAgent.full_name || activeAgent.name) || 'Agente'))
+      : 'Catalogo';
+  }
 
   var logoutBtn = document.getElementById('cat-logout-btn');
   if (logoutBtn) logoutBtn.classList.toggle('hidden', isPublicShareMode || !appState.session);
@@ -507,11 +522,15 @@ function updateAgentBanner() {
   var contactEmail = pubAgency.contact_email || ag.ordersEmail || ag.adminEmail || '';
   var contactPhone = (agent && agent.phone) || pubAgency.contact_phone || pubAgency.phone || ag.phone || '';
 
-  document.getElementById('cat-agent-banner-name').textContent = agent ? (safeLabel(agent.full_name || agent.name) || ag.name) : safeLabel(ag.name);
-  var metaParts = [];
-  if (contactPhone) metaParts.push('Tel: ' + safeLabel(contactPhone));
-  if (contactEmail) metaParts.push(safeLabel(contactEmail));
-  document.getElementById('cat-agent-banner-meta').textContent = metaParts.length ? ('Contatto diretto: ' + metaParts.join(' • ')) : '';
+  var nameEl = document.getElementById('cat-agent-banner-name');
+  var metaEl = document.getElementById('cat-agent-banner-meta');
+  if (nameEl) nameEl.textContent = agent ? (safeLabel(agent.full_name || agent.name) || safeLabel(ag.name)) : safeLabel(ag.name);
+  if (metaEl) {
+    var metaParts = [];
+    if (contactPhone) metaParts.push('Tel: ' + safeLabel(contactPhone));
+    if (contactEmail) metaParts.push(safeLabel(contactEmail));
+    metaEl.textContent = metaParts.length ? ('Contatto diretto: ' + metaParts.join(' • ')) : '';
+  }
 }
 
 function canOrderProduct(ag, prod) {
@@ -561,9 +580,11 @@ function renderCatalogProducts() {
   var isAgent = Boolean(appState.session && appState.session.role === 'agent');
   var visibleCatalogs = getScopedCatalogsForCurrentUser(ag);
   var grid = document.getElementById('cat-products-grid');
+  var countEl = document.getElementById('cat-results-count');
+  if (!grid) return;
 
   if (isAgent && !visibleCatalogs.length) {
-    document.getElementById('cat-results-count').textContent = '0 titoli';
+    if (countEl) countEl.textContent = '0 titoli';
     grid.innerHTML = '<div class="col-span-full bg-white rounded-3xl border border-ios-sep p-6 text-center text-xs text-ios-muted">Nessun catalogo o perimetro ancora assegnato al tuo account agente. Contatta l’agenzia.</div>';
     return;
   }
@@ -596,7 +617,7 @@ function renderCatalogProducts() {
     return true;
   });
 
-  document.getElementById('cat-results-count').textContent = products.length + ' titoli disponibili';
+  if (countEl) countEl.textContent = products.length + ' titoli disponibili';
 
   if (!products.length) {
     var emptyMsg = isAgent ? 'Nessun testo disponibile nel tuo perimetro assegnato.' : 'Nessun testo corrisponde ai filtri selezionati.';
@@ -636,13 +657,15 @@ function shareFilteredCatalogView() {
     shareUrl.searchParams.set('agent', agent.id);
   }
 
-  shareAndTrackCatalog({
-    agencyId: ag.id,
-    catalogId: cat ? cat.id : null,
-    agentId: agent ? agent.id : null,
-    title: cat ? (safeLabel(ag.name) + ' – ' + safeLabel(cat.name)) : safeLabel(ag.name),
-    url: shareUrl.toString()
-  });
+  if (typeof shareAndTrackCatalog === 'function') {
+    shareAndTrackCatalog({
+      agencyId: ag.id,
+      catalogId: cat ? cat.id : null,
+      agentId: agent ? agent.id : null,
+      title: cat ? (safeLabel(ag.name) + ' – ' + safeLabel(cat.name)) : safeLabel(ag.name),
+      url: shareUrl.toString()
+    });
+  }
 }
 
 function renderProductExternalLinks(prod) {
@@ -681,6 +704,11 @@ function renderProductExternalLinks(prod) {
   box.classList.toggle('hidden', !(has1 || has2));
 }
 
+function setDetailText(id, val) {
+  var el = document.getElementById(id);
+  if (el) el.textContent = val;
+}
+
 function openProductDetail(prodId) {
   var ag = getCurrentAgency();
   var cat = getActiveCatalog(ag);
@@ -691,26 +719,28 @@ function openProductDetail(prodId) {
   activeDetailProductId = prod.id;
   activeDetailSlideIdx = 0;
 
-  document.getElementById('detail-brand-badge').textContent = safeLabel(prod.brand) || 'Editore';
-  document.getElementById('detail-sector-badge').textContent = safeLabel(prod.sectorCategory) || 'Primaria';
-  document.getElementById('detail-type-badge').textContent = safeLabel(prod.productType) || 'Scolastica';
-  document.getElementById('detail-classes-badge').textContent = safeLabel(prod.classes) || 'Tutte le classi';
-  document.getElementById('detail-title').textContent = safeLabel(prod.title);
-  document.getElementById('detail-authors').textContent = safeLabel(prod.authors);
-  document.getElementById('detail-isbn').textContent = safeLabel(prod.isbn) || '—';
-  document.getElementById('detail-description').textContent = prod.description || '';
+  setDetailText('detail-brand-badge', safeLabel(prod.brand) || 'Editore');
+  setDetailText('detail-sector-badge', safeLabel(prod.sectorCategory) || 'Primaria');
+  setDetailText('detail-type-badge', safeLabel(prod.productType) || 'Scolastica');
+  setDetailText('detail-classes-badge', safeLabel(prod.classes) || 'Tutte le classi');
+  setDetailText('detail-title', safeLabel(prod.title));
+  setDetailText('detail-authors', safeLabel(prod.authors));
+  setDetailText('detail-isbn', safeLabel(prod.isbn) || '—');
+  setDetailText('detail-description', prod.description || '');
 
   renderProductExternalLinks(prod);
 
   var orderable = canOrderProduct(ag, prod);
-  document.getElementById('detail-order-cta-box').classList.toggle('hidden', !orderable);
+  var orderCta = document.getElementById('detail-order-cta-box');
+  if (orderCta) orderCta.classList.toggle('hidden', !orderable);
 
   var agent = getActiveCatalogAgent() || (ag.agents && ag.agents[0]);
-  document.getElementById('detail-agent-name').textContent = agent ? (safeLabel(agent.full_name || agent.name) || safeLabel(ag.name)) : safeLabel(ag.name);
+  setDetailText('detail-agent-name', agent ? (safeLabel(agent.full_name || agent.name) || safeLabel(ag.name)) : safeLabel(ag.name));
 
   buildDetailCarousel(prod);
   renderDetailStars();
-  document.getElementById('product-detail-overlay').classList.remove('hidden');
+  var overlay = document.getElementById('product-detail-overlay');
+  if (overlay) overlay.classList.remove('hidden');
   if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
 }
 
@@ -720,7 +750,8 @@ function openDirectOrderForProduct(prodId) {
 }
 
 function closeProductDetail() {
-  document.getElementById('product-detail-overlay').classList.add('hidden');
+  var overlay = document.getElementById('product-detail-overlay');
+  if (overlay) overlay.classList.add('hidden');
 }
 
 function buildDetailCarousel(prod) {
@@ -728,13 +759,16 @@ function buildDetailCarousel(prod) {
     ? prod.covers
     : ['https://placehold.co/320x440/007AFF/FFFFFF?text=Copertina'];
   var img = document.getElementById('detail-cover-img');
-  img.src = covers[activeDetailSlideIdx] || covers[0];
+  if (img) img.src = covers[activeDetailSlideIdx] || covers[0];
 
   var hasMulti = covers.length > 1;
-  document.getElementById('detail-carousel-prev').classList.toggle('hidden', !hasMulti);
-  document.getElementById('detail-carousel-next').classList.toggle('hidden', !hasMulti);
+  var prevBtn = document.getElementById('detail-carousel-prev');
+  var nextBtn = document.getElementById('detail-carousel-next');
+  if (prevBtn) prevBtn.classList.toggle('hidden', !hasMulti);
+  if (nextBtn) nextBtn.classList.toggle('hidden', !hasMulti);
 
   var dotsEl = document.getElementById('detail-carousel-dots');
+  if (!dotsEl) return;
   dotsEl.innerHTML = hasMulti
     ? covers.map(function (_, idx) {
       var dotCls = idx === activeDetailSlideIdx ? 'bg-ios-blue' : 'bg-ios-hairline';
@@ -768,11 +802,12 @@ function goDetailSlide(idx) {
 }
 
 function copyDetailIsbn() {
-  var isbn = document.getElementById('detail-isbn').textContent;
+  var isbnEl = document.getElementById('detail-isbn');
+  var isbn = isbnEl ? isbnEl.textContent : '';
   if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
     navigator.clipboard.writeText(isbn).catch(function () {});
   }
-  showToast('ISBN copiato: ' + isbn);
+  if (typeof showToast === 'function') showToast('ISBN copiato: ' + isbn);
 }
 
 function shareSingleProduct() {
@@ -780,25 +815,29 @@ function shareSingleProduct() {
   var cat = getActiveCatalog(ag);
   var prod = cat ? cat.products.find(function (p) { return p.id === activeDetailProductId; }) : null;
   var agent = getActiveCatalogAgent();
-  var title = document.getElementById('detail-title').textContent;
+  var titleEl = document.getElementById('detail-title');
+  var title = titleEl ? titleEl.textContent : 'Scheda Prodotto';
 
   var shareUrl = new URL(window.location.origin + window.location.pathname);
   if (prod && prod.id) shareUrl.searchParams.set('product', prod.id);
   if (cat && cat.id && isUuid(cat.id)) shareUrl.searchParams.set('catalog', cat.id);
   if (agent && agent.id) shareUrl.searchParams.set('agent', agent.id);
 
-  shareAndTrackProduct({
-    agencyId: ag.id,
-    catalogId: cat ? cat.id : null,
-    productId: prod ? prod.id : activeDetailProductId,
-    agentId: agent ? agent.id : null,
-    title: title,
-    url: shareUrl.toString()
-  });
+  if (typeof shareAndTrackProduct === 'function') {
+    shareAndTrackProduct({
+      agencyId: ag.id,
+      catalogId: cat ? cat.id : null,
+      productId: prod ? prod.id : activeDetailProductId,
+      agentId: agent ? agent.id : null,
+      title: title,
+      url: shareUrl.toString()
+    });
+  }
 }
 
 function renderDetailStars() {
   var row = document.getElementById('detail-stars-row');
+  if (!row) return;
   row.innerHTML = [1, 2, 3, 4, 5].map(function (n) {
     return '<button type="button" data-stars="' + n + '" class="text-xl text-ios-orange hover:scale-110 transition">★</button>';
   }).join('');
@@ -811,8 +850,8 @@ function renderDetailStars() {
 }
 
 function rateActiveProduct(stars) {
-  document.getElementById('detail-rating-summary').textContent = 'Hai votato ' + stars + '/5 stelle';
-  showToast('Valutazione ' + stars + ' ★ registrata');
+  setDetailText('detail-rating-summary', 'Hai votato ' + stars + '/5 stelle');
+  if (typeof showToast === 'function') showToast('Valutazione ' + stars + ' ★ registrata');
 }
 
 function openOrderRequestModal() {
@@ -821,40 +860,52 @@ function openOrderRequestModal() {
   var prod = cat ? cat.products.find(function (p) { return p.id === activeDetailProductId; }) : null;
   if (!prod || !canOrderProduct(ag, prod)) return;
   pendingOrderPhotoDataUrl = '';
-  document.getElementById('order-modal-cover').src = (prod.covers && prod.covers[0]) || '';
-  document.getElementById('order-modal-title').textContent = safeLabel(prod.title);
-  document.getElementById('order-modal-isbn').textContent = 'ISBN: ' + (safeLabel(prod.isbn) || '—');
-  document.getElementById('order-qty').value = 1;
-  document.getElementById('order-school').value = '';
-  document.getElementById('modal-order-request').classList.remove('hidden');
+  var coverEl = document.getElementById('order-modal-cover');
+  var titleEl = document.getElementById('order-modal-title');
+  var isbnEl = document.getElementById('order-modal-isbn');
+  var qtyEl = document.getElementById('order-qty');
+  var schoolEl = document.getElementById('order-school');
+  var modalEl = document.getElementById('modal-order-request');
+  if (coverEl) coverEl.src = (prod.covers && prod.covers[0]) || '';
+  if (titleEl) titleEl.textContent = safeLabel(prod.title);
+  if (isbnEl) isbnEl.textContent = 'ISBN: ' + (safeLabel(prod.isbn) || '—');
+  if (qtyEl) qtyEl.value = 1;
+  if (schoolEl) schoolEl.value = '';
+  if (modalEl) modalEl.classList.remove('hidden');
   if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
 }
 
 function handleOrderPhotoSelect(e) {
-  var file = e.target.files && e.target.files[0];
+  var file = e && e.target && e.target.files && e.target.files[0];
   if (!file) return;
   var reader = new FileReader();
   reader.onload = function (ev) {
     pendingOrderPhotoDataUrl = ev.target.result;
-    document.getElementById('order-modal-cover').src = pendingOrderPhotoDataUrl;
-    showToast('Foto copertina acquisita');
+    var coverEl = document.getElementById('order-modal-cover');
+    if (coverEl) coverEl.src = pendingOrderPhotoDataUrl;
+    if (typeof showToast === 'function') showToast('Foto copertina acquisita');
   };
   reader.readAsDataURL(file);
 }
 
 async function submitOrderRequest(e) {
-  e.preventDefault();
+  if (e && typeof e.preventDefault === 'function') e.preventDefault();
   var ag = getCurrentAgency();
   var cat = getActiveCatalog(ag);
   var prod = cat ? cat.products.find(function (p) { return p.id === activeDetailProductId; }) : null;
   if (!prod || !ag.id) return;
 
-  var qty = Number(document.getElementById('order-qty').value || 1);
-  var teacher = document.getElementById('order-teacher').value.trim();
-  var school = document.getElementById('order-school').value.trim();
-  var comune = document.getElementById('order-comune').value.trim();
+  var qtyEl = document.getElementById('order-qty');
+  var teacherEl = document.getElementById('order-teacher');
+  var schoolEl = document.getElementById('order-school');
+  var comuneEl = document.getElementById('order-comune');
   var notesEl = document.getElementById('order-notes');
-  var extraNotes = notesEl && notesEl.value ? notesEl.value.trim() : '';
+
+  var qty = Number((qtyEl && qtyEl.value) || 1);
+  var teacher = teacherEl ? String(teacherEl.value || '').trim() : '';
+  var school = schoolEl ? String(schoolEl.value || '').trim() : '';
+  var comune = comuneEl ? String(comuneEl.value || '').trim() : '';
+  var extraNotes = notesEl && notesEl.value ? String(notesEl.value).trim() : '';
   var agent = getActiveCatalogAgent();
 
   try {
@@ -863,18 +914,18 @@ async function submitOrderRequest(e) {
       productId: prod.id,
       quantity: qty,
       customerName: teacher,
-      customerContact: school + ' (' + comune + ')',
+      customerContact: school + (comune ? (' (' + comune + ')') : ''),
       notes: JSON.stringify({ school: school, comune: comune, notes: extraNotes, photo: pendingOrderPhotoDataUrl || '' }),
       agentId: (agent && agent.id) || publicShareAgentId || null
     });
 
-    if (appState.session && appState.session.role !== 'agent') {
+    if (appState.session && appState.session.role !== 'agent' && typeof syncWorkspaceIntoAppState === 'function') {
       await syncWorkspaceIntoAppState();
     }
-    closeModal('modal-order-request');
-    showToast('Richiesta inviata e salvata su Supabase!');
+    if (typeof closeModal === 'function') closeModal('modal-order-request');
+    if (typeof showToast === 'function') showToast('Richiesta inviata e salvata su Supabase!');
   } catch (err) {
-    showToast((err && err.message) || 'Errore durante l’invio della richiesta');
+    if (typeof showToast === 'function') showToast((err && err.message) || 'Errore durante l’invio della richiesta');
   }
 }
 
@@ -888,16 +939,18 @@ function openAgentContactModal(withBookContext) {
   var wa = (agent && agent.whatsapp) || (agent && agent.phone) || pubAgency.contact_phone || pubAgency.phone || '';
   var email = (agent && agent.email) || pubAgency.contact_email || ag.ordersEmail || ag.adminEmail || '';
 
-  document.getElementById('contact-agent-name').textContent = name;
-  document.getElementById('contact-agent-zones').textContent = ag.name ? ('Agenzia: ' + safeLabel(ag.name)) : 'Referente catalogo';
+  setDetailText('contact-agent-name', name);
+  setDetailText('contact-agent-zones', ag.name ? ('Agenzia: ' + safeLabel(ag.name)) : 'Referente catalogo');
 
-  var bookTitle = withBookContext ? document.getElementById('detail-title').textContent : '';
+  var titleEl = document.getElementById('detail-title');
+  var bookTitle = withBookContext && titleEl ? titleEl.textContent : '';
   var rawMsg = bookTitle
     ? ('Buongiorno, vorrei informazioni sul testo "' + bookTitle + '".')
     : ('Buongiorno, vorrei informazioni sul catalogo ' + safeLabel(ag.name) + '.');
   var msg = encodeURIComponent(rawMsg);
 
   var actionsContainer = document.getElementById('contact-agent-actions');
+  if (!actionsContainer) return;
   var actions = [];
   if (phone) {
     actions.push('<button type="button" data-tel="' + escAttr(phone) + '" class="cat-tel-btn w-full py-3 rounded-2xl bg-ios-blue text-white font-extrabold text-xs text-center">Chiama (' + escText(phone) + ')</button>');
@@ -916,10 +969,44 @@ function openAgentContactModal(withBookContext) {
   actionsContainer.onclick = function (evt) {
     var telBtn = evt.target.closest('.cat-tel-btn');
     if (!telBtn) return;
-    trackAgencyPhoneContact({
-      agencyId: ag.id,
-      agentId: agent ? agent.id : null,
-      phoneNumber: telBtn.getAttribute('data-tel') || ''
-    });
+    if (typeof trackAgencyPhoneContact === 'function') {
+      trackAgencyPhoneContact({
+        agencyId: ag.id,
+        agentId: agent ? agent.id : null,
+        phoneNumber: telBtn.getAttribute('data-tel') || ''
+      });
+    }
   };
-  document.getElementBy
+  var modal = document.getElementById('modal-agent-contact');
+  if (modal) modal.classList.remove('hidden');
+}
+
+window.safeLabel = safeLabel;
+window.getCatalogRouteParamsFromUrl = getCatalogRouteParamsFromUrl;
+window.isUuid = isUuid;
+window.loadPublicCatalogShareRpc = loadPublicCatalogShareRpc;
+window.loadPublicProductByRpc = loadPublicProductByRpc;
+window.submitProductCopyOrder = submitProductCopyOrder;
+window.openPublicWelcomeScreen = openPublicWelcomeScreen;
+window.enterCatalogFromWelcome = enterCatalogFromWelcome;
+window.openCatalogFromBackend = openCatalogFromBackend;
+window.returnToBackendFromPreview = returnToBackendFromPreview;
+window.openCatalogScreen = openCatalogScreen;
+window.switchCatalogViewActiveCatalog = switchCatalogViewActiveCatalog;
+window.selectCatalogSector = selectCatalogSector;
+window.selectCatalogType = selectCatalogType;
+window.selectCatalogBrand = selectCatalogBrand;
+window.renderCatalogProducts = renderCatalogProducts;
+window.shareFilteredCatalogView = shareFilteredCatalogView;
+window.openProductDetail = openProductDetail;
+window.openDirectOrderForProduct = openDirectOrderForProduct;
+window.closeProductDetail = closeProductDetail;
+window.stepDetailCarousel = stepDetailCarousel;
+window.goDetailSlide = goDetailSlide;
+window.copyDetailIsbn = copyDetailIsbn;
+window.shareSingleProduct = shareSingleProduct;
+window.rateActiveProduct = rateActiveProduct;
+window.openOrderRequestModal = openOrderRequestModal;
+window.handleOrderPhotoSelect = handleOrderPhotoSelect;
+window.submitOrderRequest = submitOrderRequest;
+window.openAgentContactModal = openAgentContactModal;
