@@ -29,6 +29,29 @@ var appState = {
   }
 };
 
+function clearBootVisualFlags() {
+  document.documentElement.classList.remove('is-public-share-boot');
+  document.documentElement.classList.remove('is-app-booting');
+}
+
+function extractLabelString(val) {
+  if (val == null) return '';
+  if (typeof val === 'string') {
+    var s = val.trim();
+    return s === '[object Object]' ? '' : s;
+  }
+  if (typeof val === 'number' || typeof val === 'boolean') {
+    return String(val).trim();
+  }
+  if (typeof val === 'object') {
+    var candidate = val.name || val.brand_name || val.brandName || val.title || val.label || val.sector_key || val.category_key || '';
+    if (typeof candidate === 'object') return extractLabelString(candidate);
+    var out = String(candidate || '').trim();
+    return out === '[object Object]' ? '' : out;
+  }
+  return '';
+}
+
 function getCurrentAgency() {
   var ag = appState.agencies[appState.activeAgencyId];
   if (!ag) {
@@ -52,10 +75,10 @@ function getActiveCatalog(ag, preferredId) {
 function isProductTypeOrderable(ag, typeName) {
   var agency = ag || getCurrentAgency();
   var types = agency.productTypes || DEFAULT_TYPES;
-  var clean = String(typeName || '').trim().toLowerCase();
+  var clean = extractLabelString(typeName).toLowerCase();
   if (!clean) return true;
   var found = types.find(function (t) {
-    return String(t.name || '').trim().toLowerCase() === clean;
+    return extractLabelString(t.name).toLowerCase() === clean;
   });
   return found ? Boolean(found.orderable) : true;
 }
@@ -84,7 +107,13 @@ function normalizeProductFromDb(row, brandsById) {
   }
 
   var brandObj = row.brand_id && brandsById ? brandsById.get(row.brand_id) : null;
-  var brandName = (brandObj && brandObj.name) || meta.brand || 'Editore';
+  var brandName =
+    extractLabelString(brandObj && brandObj.name) ||
+    extractLabelString(row.brand_name) ||
+    extractLabelString(row.brand) ||
+    extractLabelString(meta.brand) ||
+    extractLabelString(meta.brand_name) ||
+    'Editore';
 
   var dbDescription = (typeof row.description === 'string' && row.description.trim())
     ? row.description.trim()
@@ -95,24 +124,27 @@ function normalizeProductFromDb(row, brandsById) {
   var finalDescription = dbDescription || legacyDescription || '';
 
   var externalLinks = {
-    link1Label: String(meta.link1Label || meta.link_1_label || '').trim(),
-    link1Url: String(meta.link1Url || meta.link_1_url || '').trim(),
-    link2Label: String(meta.link2Label || meta.link_2_label || '').trim(),
-    link2Url: String(meta.link2Url || meta.link_2_url || '').trim()
+    link1Label: extractLabelString(meta.link1Label || meta.link_1_label),
+    link1Url: extractLabelString(meta.link1Url || meta.link_1_url),
+    link2Label: extractLabelString(meta.link2Label || meta.link_2_label),
+    link2Url: extractLabelString(meta.link2Url || meta.link_2_url)
   };
+
+  var sectorVal = extractLabelString(meta.sectorCategory || meta.sector_category || row.sector_category) || DEFAULT_SECTORS[0];
+  var typeVal = extractLabelString(row.product_type || meta.productType || meta.product_type) || 'Scolastica';
 
   return {
     id: row.id,
     catalogId: row.catalog_id,
     agencyId: row.agency_id,
     brandId: row.brand_id || (brandObj ? brandObj.id : null),
-    brand: String(brandName || '').trim(),
-    isbn: String(meta.isbn || row.isbn || '').trim(),
-    title: String(row.title || '').trim(),
-    sectorCategory: String(meta.sectorCategory || meta.sector_category || DEFAULT_SECTORS[0]).trim(),
-    productType: String(row.product_type || meta.productType || 'Scolastica').trim(),
-    classes: String(meta.classes || '').trim(),
-    authors: String(meta.authors || '').trim(),
+    brand: brandName,
+    isbn: extractLabelString(meta.isbn || row.isbn),
+    title: extractLabelString(row.title),
+    sectorCategory: sectorVal,
+    productType: typeVal,
+    classes: extractLabelString(meta.classes),
+    authors: extractLabelString(meta.authors),
     description: finalDescription,
     covers: covers,
     rawImagesJson: rawImg,
@@ -250,7 +282,10 @@ function mapWorkspaceToUiAgency(workspace) {
     var assignedCatalogIds = agentCatMap.get(ap.id) || [];
     var assignedBrandIds = agentBrandIdsMap.get(ap.id) || [];
     var brandNames = assignedBrandIds
-      .map(function (bid) { var b = brandsById.get(bid); return b ? b.name : null; })
+      .map(function (bid) {
+        var b = brandsById.get(bid);
+        return b ? extractLabelString(b.name) : '';
+      })
       .filter(Boolean);
 
     var sRows = agentSectorsRowsMap.get(ap.id) || [];
@@ -259,20 +294,24 @@ function mapWorkspaceToUiAgency(workspace) {
     var zoneSet = new Set();
 
     sRows.forEach(function (sr) {
-      if (sr.sector_key && sr.sector_key !== '*') secSet.add(String(sr.sector_key).trim());
-      if (sr.category_key) typeSet.add(String(sr.category_key).trim());
+      var secLbl = extractLabelString(sr.sector_key);
+      var catLbl = extractLabelString(sr.category_key);
+      if (secLbl && secLbl !== '*') secSet.add(secLbl);
+      if (catLbl) typeSet.add(catLbl);
       if (sr.zone) {
         String(sr.zone).split(',').forEach(function (z) {
-          var cleanZ = z.trim();
+          var cleanZ = extractLabelString(z);
           if (cleanZ) zoneSet.add(cleanZ);
         });
       }
     });
 
+    var agentName = extractLabelString(ap.full_name || ap.email) || 'Agente';
+
     var agentObj = {
       id: ap.id,
-      name: ap.full_name || ap.email || 'Agente',
-      full_name: ap.full_name || ap.email || 'Agente',
+      name: agentName,
+      full_name: agentName,
       email: ap.email || '',
       phone: ap.phone || '',
       whatsapp: ap.whatsapp || '',
@@ -404,20 +443,30 @@ function mapPublicShareIntoAppState(shareState) {
   var catalogId = pubCat.id || 'public-catalog';
 
   var brandsById = new Map();
-  if (pubAgent && Array.isArray(pubAgent.brand_ids) && Array.isArray(pubAgent.brands)) {
-    pubAgent.brand_ids.forEach(function (bid, idx) {
-      if (bid && pubAgent.brands[idx]) {
-        brandsById.set(bid, { id: bid, name: pubAgent.brands[idx] });
-      }
-    });
-  }
+  var rawBrandIds = (pubAgent && Array.isArray(pubAgent.brand_ids)) ? pubAgent.brand_ids : [];
+  var rawBrandNames = (pubAgent && Array.isArray(pubAgent.brands)) ? pubAgent.brands : [];
+
+  rawBrandIds.forEach(function (bid, idx) {
+    var cleanId = extractLabelString(bid);
+    var cleanName = extractLabelString(rawBrandNames[idx] || bid);
+    if (cleanId && cleanName) {
+      brandsById.set(cleanId, { id: cleanId, name: cleanName });
+    }
+  });
+
+  rawProds.forEach(function (row) {
+    var bid = extractLabelString(row && row.brand_id);
+    var bname = extractLabelString((row && row.brand_name) || (row && row.brand) || (row && row.images_json && row.images_json.meta && row.images_json.meta.brand));
+    if (bid && bname && !brandsById.has(bid)) {
+      brandsById.set(bid, { id: bid, name: bname });
+    }
+  });
 
   var products = rawProds.map(function (row) {
-    var norm = normalizeProductFromDb(Object.assign({
+    return normalizeProductFromDb(Object.assign({
       catalog_id: catalogId,
       agency_id: agencyId
     }, row), brandsById);
-    return norm;
   });
 
   var sectorSet = new Set(DEFAULT_SECTORS);
@@ -444,37 +493,43 @@ function mapPublicShareIntoAppState(shareState) {
     var zoneNames = new Set();
 
     rawSectors.forEach(function (sr) {
-      if (sr && sr.sector_key && sr.sector_key !== '*') secNames.add(String(sr.sector_key).trim());
-      if (sr && sr.category_key) typeNames.add(String(sr.category_key).trim());
+      var secLbl = extractLabelString(sr && sr.sector_key);
+      var catLbl = extractLabelString(sr && sr.category_key);
+      if (secLbl && secLbl !== '*') secNames.add(secLbl);
+      if (catLbl) typeNames.add(catLbl);
       if (sr && sr.zone) {
         String(sr.zone).split(',').forEach(function (z) {
-          var cleanZ = z.trim();
+          var cleanZ = extractLabelString(z);
           if (cleanZ) zoneNames.add(cleanZ);
         });
       }
     });
 
+    var cleanAgentBrands = rawBrandNames.map(extractLabelString).filter(Boolean);
+    var cleanAgentBrandIds = rawBrandIds.map(extractLabelString).filter(Boolean);
+    var cleanAgentName = extractLabelString(pubAgent.full_name || pubAgent.name) || 'Agente';
+
     mappedAgents.push({
       id: pubAgent.id || null,
-      name: pubAgent.full_name || pubAgent.name || 'Agente',
-      full_name: pubAgent.full_name || pubAgent.name || 'Agente',
+      name: cleanAgentName,
+      full_name: cleanAgentName,
       email: pubAgent.email || '',
       phone: pubAgent.phone || '',
       whatsapp: pubAgent.whatsapp || '',
       avatar_url: pubAgent.avatar_url || '',
       isActive: pubAgent.is_active !== false,
       assignedCatalogIds: [catalogId],
-      assignedBrandIds: pubAgent.brand_ids || perim.brand_ids || [],
-      brands: pubAgent.brands || perim.brands || [],
-      categories: pubAgent.categories || Array.from(secNames),
-      categoryKeys: pubAgent.categoryKeys || Array.from(typeNames),
+      assignedBrandIds: cleanAgentBrandIds,
+      brands: cleanAgentBrands,
+      categories: Array.from(secNames),
+      categoryKeys: Array.from(typeNames),
       zones: Array.from(zoneNames)
     });
   }
 
   var mappedAg = {
     id: agencyId,
-    name: pubAg.name || 'Catalogo Editoriale',
+    name: extractLabelString(pubAg.name) || 'Catalogo Editoriale',
     piva: pubAg.vat_number || '',
     phone: pubAg.contact_phone || pubAg.phone || '',
     adminName: '',
@@ -489,7 +544,7 @@ function mapPublicShareIntoAppState(shareState) {
     catalogs: [{
       id: catalogId,
       agencyId: agencyId,
-      name: pubCat.title || pubCat.name || 'Catalogo',
+      name: extractLabelString(pubCat.title || pubCat.name) || 'Catalogo',
       sectorCategory: pubCat.sector_category || DEFAULT_SECTORS[0],
       publicSlug: pubCat.public_slug || null,
       isPublished: true,
@@ -511,9 +566,11 @@ async function syncWorkspaceIntoAppState() {
 }
 
 async function routeAuthenticatedUser(authCtx) {
-  if (!authCtx || !authCtx.user || !authCtx.profile) return;
+  if (!authCtx || !authCtx.user || !authCtx.profile) {
+    clearBootVisualFlags();
+    return;
+  }
 
-  document.documentElement.classList.remove('is-public-share-boot');
   isPublicShareMode = false;
   publicShareAgentId = null;
 
@@ -530,6 +587,7 @@ async function routeAuthenticatedUser(authCtx) {
   if (role === 'agent') {
     await syncWorkspaceIntoAppState();
     openCatalogScreen();
+    clearBootVisualFlags();
     return;
   }
 
@@ -540,6 +598,7 @@ async function routeAuthenticatedUser(authCtx) {
   } else {
     openBackendScreen();
   }
+  clearBootVisualFlags();
 }
 
 async function handlePublicCatalogRoute(routeParams) {
@@ -555,8 +614,8 @@ async function handlePublicCatalogRoute(routeParams) {
     });
 
     if (!shareState || (!shareState.catalog && !shareState.products.length)) {
-      document.documentElement.classList.remove('is-public-share-boot');
       isPublicShareMode = false;
+      clearBootVisualFlags();
       return false;
     }
 
@@ -573,9 +632,9 @@ async function handlePublicCatalogRoute(routeParams) {
         if (!cat.products.some(function (p) { return p.id === normProd.id; })) {
           cat.products.unshift(normProd);
         }
-        document.documentElement.classList.remove('is-public-share-boot');
         openCatalogScreen();
         openProductDetail(normProd.id);
+        clearBootVisualFlags();
         return true;
       }
     }
@@ -585,10 +644,11 @@ async function handlePublicCatalogRoute(routeParams) {
       catalogName: (shareState.catalog && (shareState.catalog.title || shareState.catalog.name)) || (cat ? cat.name : 'Catalogo'),
       agent: shareState.agent || null
     });
+    clearBootVisualFlags();
     return true;
   } catch (err) {
-    document.documentElement.classList.remove('is-public-share-boot');
     isPublicShareMode = false;
+    clearBootVisualFlags();
     showToast((err && err.message) || 'Impossibile aprire il catalogo condiviso');
     return false;
   }
@@ -599,48 +659,51 @@ async function initializeApp() {
     window.lucide.createIcons();
   }
 
-  var routeParams = getCatalogRouteParamsFromUrl();
-  var hasPublicParams = Boolean(
-    routeParams.catalogParam ||
-    routeParams.slugParam ||
-    routeParams.agencyParam ||
-    routeParams.agentParam ||
-    routeParams.productParam
-  );
-
-  if (hasPublicParams) {
-    var opened = await handlePublicCatalogRoute(routeParams);
-    if (opened) return;
-  }
-
-  document.documentElement.classList.remove('is-public-share-boot');
-
   try {
-    if (window.sbClient) {
-      var sessionRes = await window.sbClient.auth.getSession();
-      var session = sessionRes && sessionRes.data ? sessionRes.data.session : null;
-      if (session && session.user) {
-        await fetchUserProfileAndAgency(session.user);
-        await routeAuthenticatedUser(window.currentAuthContext);
-        return;
-      }
+    var routeParams = getCatalogRouteParamsFromUrl();
+    var hasPublicParams = Boolean(
+      routeParams.catalogParam ||
+      routeParams.slugParam ||
+      routeParams.agencyParam ||
+      routeParams.agentParam ||
+      routeParams.productParam
+    );
+
+    if (hasPublicParams) {
+      var opened = await handlePublicCatalogRoute(routeParams);
+      if (opened) return;
     }
-  } catch (err) {
-    showToast((err && err.message) || 'Errore durante il ripristino della sessione');
-  }
 
-  var savedVerify = loadPendingVerificationFromStorage();
-  if (savedVerify && savedVerify.email) {
-    renderPendingVerificationBox(savedVerify);
-    return;
-  }
+    try {
+      if (window.sbClient) {
+        var sessionRes = await window.sbClient.auth.getSession();
+        var session = sessionRes && sessionRes.data ? sessionRes.data.session : null;
+        if (session && session.user) {
+          await fetchUserProfileAndAgency(session.user);
+          await routeAuthenticatedUser(window.currentAuthContext);
+          return;
+        }
+      }
+    } catch (err) {
+      showToast((err && err.message) || 'Errore durante il ripristino della sessione');
+    }
 
-  var elAuth = document.getElementById('view-auth');
-  if (elAuth) elAuth.classList.remove('hidden');
-  switchAuthTab('login');
+    var savedVerify = loadPendingVerificationFromStorage();
+    if (savedVerify && savedVerify.email) {
+      renderPendingVerificationBox(savedVerify);
+      return;
+    }
+
+    var elAuth = document.getElementById('view-auth');
+    if (elAuth) elAuth.classList.remove('hidden');
+    switchAuthTab('login');
+  } finally {
+    clearBootVisualFlags();
+  }
 }
 
 window.appState = appState;
+window.extractLabelString = extractLabelString;
 window.getCurrentAgency = getCurrentAgency;
 window.getActiveCatalog = getActiveCatalog;
 window.isProductTypeOrderable = isProductTypeOrderable;
