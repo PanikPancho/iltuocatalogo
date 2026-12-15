@@ -14,6 +14,8 @@ var appState = {
       phone: '',
       adminName: '',
       adminPhone: '',
+      adminWhatsapp: '',
+      adminAvatarUrl: '',
       adminEmail: '',
       ordersEmail: '',
       sectorCategories: DEFAULT_SECTORS.slice(),
@@ -50,6 +52,14 @@ function extractLabelString(val) {
     return out === '[object Object]' ? '' : out;
   }
   return '';
+}
+
+function mapOrderStatusToUi(rawStatus) {
+  var key = rawStatus || 'new';
+  if (typeof DB_TO_UI_STATUS !== 'undefined' && DB_TO_UI_STATUS && DB_TO_UI_STATUS[key]) {
+    return DB_TO_UI_STATUS[key];
+  }
+  return key;
 }
 
 function getCurrentAgency() {
@@ -342,7 +352,7 @@ function mapWorkspaceToUiAgency(workspace) {
       id: oRow.id,
       source: 'order',
       rawStatus: oRow.status || 'new',
-      status: DB_TO_UI_STATUS[oRow.status] || 'Nuovo',
+      status: mapOrderStatusToUi(oRow.status),
       createdAt: formatOrderTimestamp(oRow.created_at),
       isoDate: formatOrderIsoDate(oRow.created_at),
       rawDate: oRow.created_at,
@@ -372,7 +382,7 @@ function mapWorkspaceToUiAgency(workspace) {
       id: rRow.id,
       source: 'public_copy_request',
       rawStatus: rRow.status || 'new',
-      status: DB_TO_UI_STATUS[rRow.status] || 'Nuovo',
+      status: mapOrderStatusToUi(rRow.status),
       createdAt: formatOrderTimestamp(rRow.created_at),
       isoDate: formatOrderIsoDate(rRow.created_at),
       rawDate: rRow.created_at,
@@ -406,6 +416,8 @@ function mapWorkspaceToUiAgency(workspace) {
     phone: agRow.phone || agRow.contact_phone || (adminProf ? adminProf.phone : '') || '',
     adminName: (adminProf && adminProf.full_name) || '',
     adminPhone: (adminProf && adminProf.phone) || '',
+    adminWhatsapp: (adminProf && adminProf.whatsapp) || '',
+    adminAvatarUrl: (adminProf && adminProf.avatar_url) || '',
     adminEmail: (adminProf && adminProf.email) || agRow.contact_email || '',
     ordersEmail: agRow.contact_email || (adminProf && adminProf.email) || '',
     sectorCategories: Array.from(derivedSectors),
@@ -534,6 +546,8 @@ function mapPublicShareIntoAppState(shareState) {
     phone: pubAg.contact_phone || pubAg.phone || '',
     adminName: '',
     adminPhone: '',
+    adminWhatsapp: '',
+    adminAvatarUrl: '',
     adminEmail: pubAg.contact_email || '',
     ordersEmail: pubAg.contact_email || '',
     sectorCategories: Array.from(sectorSet),
