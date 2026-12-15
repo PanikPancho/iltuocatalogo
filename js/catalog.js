@@ -1,6 +1,6 @@
 // ============================================================================
 // CATALOGO PUBBLICO / AGENTE, PAGINA TRANSITORIA & RICHIESTE COPIE
-// Dipendenze: js/supabase-client.js, js/tracking.js, js/auth.js
+// Dipendenze: js/supabase-client.js, js/tracking.js, js/auth.js, js/app.js
 // ============================================================================
 
 window.publicCatalogState = {
@@ -20,6 +20,27 @@ var activeDetailProductId = null;
 var activeDetailSlideIdx = 0;
 var pendingOrderPhotoDataUrl = '';
 
+function safeLabel(val) {
+  if (typeof window.extractLabelString === 'function') {
+    return window.extractLabelString(val);
+  }
+  if (val == null) return '';
+  if (typeof val === 'string') {
+    var s = val.trim();
+    return s === '[object Object]' ? '' : s;
+  }
+  if (typeof val === 'number' || typeof val === 'boolean') {
+    return String(val).trim();
+  }
+  if (typeof val === 'object') {
+    var candidate = val.name || val.brand_name || val.brandName || val.title || val.label || val.sector_key || val.category_key || '';
+    if (typeof candidate === 'object') return safeLabel(candidate);
+    var out = String(candidate || '').trim();
+    return out === '[object Object]' ? '' : out;
+  }
+  return '';
+}
+
 function getCatalogRouteParamsFromUrl() {
   var p = new URLSearchParams(window.location.search);
   return {
@@ -36,7 +57,7 @@ function isUuid(val) {
 }
 
 function escAttr(val) {
-  return String(val == null ? '' : val)
+  return String(safeLabel(val) || (val == null ? '' : val))
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
@@ -44,7 +65,7 @@ function escAttr(val) {
 }
 
 function escText(val) {
-  return String(val == null ? '' : val)
+  return String(safeLabel(val) || (val == null ? '' : val))
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
@@ -140,11 +161,11 @@ async function submitProductCopyOrder(orderParams) {
 
 function openPublicWelcomeScreen(info) {
   var data = info || {};
-  var agencyName = data.agencyName;
-  var catalogName = data.catalogName;
+  var agencyName = safeLabel(data.agencyName);
+  var catalogName = safeLabel(data.catalogName);
   var agent = data.agent;
 
-  document.documentElement.classList.remove('is-public-share-boot');
+  if (typeof clearBootVisualFlags === 'function') clearBootVisualFlags();
   var elAuth = document.getElementById('view-auth');
   var elBe = document.getElementById('view-backend');
   var elCat = document.getElementById('view-catalog');
@@ -158,9 +179,9 @@ function openPublicWelcomeScreen(info) {
     return;
   }
 
-  var displayName = (agent && (agent.full_name || agent.name)) || agencyName || 'Referente Catalogo';
+  var displayName = safeLabel(agent && (agent.full_name || agent.name)) || agencyName || 'Referente Catalogo';
   var initials = displayName.split(' ').filter(Boolean).map(function (s) { return s[0]; }).slice(0, 2).join('').toUpperCase() || 'EC';
-  var avatarUrl = (agent && agent.avatar_url) ? agent.avatar_url : '';
+  var avatarUrl = (agent && agent.avatar_url) ? String(agent.avatar_url).trim() : '';
 
   var avatarImg = document.getElementById('pub-welcome-avatar-img');
   var avatarInit = document.getElementById('pub-welcome-avatar-initials');
@@ -182,13 +203,13 @@ function openPublicWelcomeScreen(info) {
   var catEl = document.getElementById('pub-welcome-catalog-name');
   var contactsEl = document.getElementById('pub-welcome-agent-contacts');
 
-  if (nameEl) nameEl.textContent = agent ? (agent.full_name || agent.name || 'Agente') : (agencyName || 'Catalogo Condiviso');
+  if (nameEl) nameEl.textContent = agent ? (safeLabel(agent.full_name || agent.name) || 'Agente') : (agencyName || 'Catalogo Condiviso');
   if (agencyEl) agencyEl.textContent = agencyName || '';
   if (catEl) catEl.textContent = catalogName || 'Catalogo Editoriale';
   if (contactsEl) {
     var cParts = [];
-    if (agent && agent.phone) cParts.push('Tel: ' + agent.phone);
-    if (agent && agent.whatsapp) cParts.push('WhatsApp: ' + agent.whatsapp);
+    if (agent && agent.phone) cParts.push('Tel: ' + safeLabel(agent.phone));
+    if (agent && agent.whatsapp) cParts.push('WhatsApp: ' + safeLabel(agent.whatsapp));
     contactsEl.textContent = cParts.join(' • ');
   }
 
@@ -231,14 +252,17 @@ function getEffectivePerimeterAgent() {
       ? pubAg.sectors
       : (Array.isArray(perim.sectors) ? perim.sectors : []);
 
-    var derivedCategories = rawSectors.map(function (s) { return s.sector_key; }).filter(function (v) { return v && v !== '*'; });
-    var derivedCategoryKeys = rawSectors.map(function (s) { return s.category_key; }).filter(Boolean);
+    var derivedCategories = rawSectors.map(function (s) { return safeLabel(s && s.sector_key); }).filter(function (v) { return v && v !== '*'; });
+    var derivedCategoryKeys = rawSectors.map(function (s) { return safeLabel(s && s.category_key); }).filter(Boolean);
+
+    var rawBrands = (pubAg.brands || perim.brands || []).map(safeLabel).filter(Boolean);
+    var rawBrandIds = (pubAg.brand_ids || perim.brand_ids || []).map(safeLabel).filter(Boolean);
 
     return Object.assign({}, pubAg, {
-      assignedBrandIds: pubAg.assignedBrandIds || pubAg.brand_ids || perim.brand_ids || [],
-      brands: pubAg.brands || perim.brands || [],
-      categories: pubAg.categories || Array.from(new Set(derivedCategories)),
-      categoryKeys: pubAg.categoryKeys || Array.from(new Set(derivedCategoryKeys))
+      assignedBrandIds: pubAg.assignedBrandIds || rawBrandIds,
+      brands: pubAg.brands ? pubAg.brands.map(safeLabel).filter(Boolean) : rawBrands,
+      categories: pubAg.categories ? pubAg.categories.map(safeLabel).filter(Boolean) : Array.from(new Set(derivedCategories)),
+      categoryKeys: pubAg.categoryKeys ? pubAg.categoryKeys.map(safeLabel).filter(Boolean) : Array.from(new Set(derivedCategoryKeys))
     });
   }
   return null;
@@ -262,10 +286,10 @@ function getScopedProductsForCurrentUser(ag, cat) {
   var agent = getEffectivePerimeterAgent();
   if (!agent) return rawProds;
 
-  var brandIdSet = new Set((agent.assignedBrandIds || []).map(function (id) { return String(id).trim(); }).filter(Boolean));
-  var brandNameSet = new Set((agent.brands || []).map(function (b) { return String(b).trim().toLowerCase(); }).filter(Boolean));
-  var sectorSet = new Set((agent.categories || []).map(function (s) { return String(s).trim().toLowerCase(); }).filter(function (v) { return v && v !== '*'; }));
-  var typeSet = new Set((agent.categoryKeys || []).map(function (k) { return String(k).trim().toLowerCase(); }).filter(Boolean));
+  var brandIdSet = new Set((agent.assignedBrandIds || []).map(function (id) { return safeLabel(id); }).filter(Boolean));
+  var brandNameSet = new Set((agent.brands || []).map(function (b) { return safeLabel(b).toLowerCase(); }).filter(Boolean));
+  var sectorSet = new Set((agent.categories || []).map(function (s) { return safeLabel(s).toLowerCase(); }).filter(function (v) { return v && v !== '*'; }));
+  var typeSet = new Set((agent.categoryKeys || []).map(function (k) { return safeLabel(k).toLowerCase(); }).filter(Boolean));
 
   var hasBrandRule = brandIdSet.size > 0 || brandNameSet.size > 0;
   var hasSectorRule = sectorSet.size > 0;
@@ -274,10 +298,10 @@ function getScopedProductsForCurrentUser(ag, cat) {
   if (!hasBrandRule && !hasSectorRule && !hasTypeRule) return rawProds;
 
   return rawProds.filter(function (p) {
-    var prodBrandId = p.brandId ? String(p.brandId).trim() : '';
-    var prodBrandName = String(p.brand || '').trim().toLowerCase();
-    var prodSector = String(p.sectorCategory || '').trim().toLowerCase();
-    var prodType = String(p.productType || '').trim().toLowerCase();
+    var prodBrandId = p.brandId ? safeLabel(p.brandId) : '';
+    var prodBrandName = safeLabel(p.brand).toLowerCase();
+    var prodSector = safeLabel(p.sectorCategory).toLowerCase();
+    var prodType = safeLabel(p.productType).toLowerCase();
 
     if (hasBrandRule) {
       var okBrand = (prodBrandId && brandIdSet.has(prodBrandId)) || (prodBrandName && brandNameSet.has(prodBrandName));
@@ -334,21 +358,21 @@ function openCatalogScreen() {
   var previewBar = document.getElementById('cat-admin-preview-bar');
   if (previewBar) previewBar.classList.toggle('hidden', !isAdminCatalogPreview || isPublicShareMode || isAgent);
   var prevName = document.getElementById('cat-preview-agency-name');
-  if (prevName) prevName.textContent = ag.name;
+  if (prevName) prevName.textContent = safeLabel(ag.name);
 
   var switcher = document.getElementById('cat-catalog-switcher');
   if (switcher) {
     switcher.innerHTML = visibleCatalogs.map(function (c) {
       var sel = c.id === ag.activeCatalogId ? ' selected' : '';
-      return '<option value="' + escAttr(c.id) + '"' + sel + '>' + escText(c.name) + '</option>';
+      return '<option value="' + escAttr(c.id) + '"' + sel + '>' + escText(safeLabel(c.name) || 'Catalogo') + '</option>';
     }).join('');
     switcher.classList.toggle('hidden', visibleCatalogs.length <= 1);
   }
 
   var activeAgent = getActiveCatalogAgent();
-  document.getElementById('cat-header-title').textContent = ag.name;
+  document.getElementById('cat-header-title').textContent = safeLabel(ag.name) || 'Catalogo Editoriale';
   document.getElementById('cat-header-subtitle').textContent = activeAgent
-    ? ('Catalogo • Agente: ' + (activeAgent.full_name || activeAgent.name))
+    ? ('Catalogo • Agente: ' + (safeLabel(activeAgent.full_name || activeAgent.name) || 'Agente'))
     : 'Catalogo';
 
   var logoutBtn = document.getElementById('cat-logout-btn');
@@ -384,7 +408,7 @@ function dedupCaseInsensitive(values) {
   var seen = new Set();
   var out = [];
   (values || []).forEach(function (v) {
-    var clean = String(v || '').trim();
+    var clean = safeLabel(v);
     var key = clean.toLowerCase();
     if (!key || seen.has(key)) return;
     seen.add(key);
@@ -404,21 +428,21 @@ function populateCatalogFilters() {
   var allowedBrands = dedupCaseInsensitive(products.map(function (p) { return p.brand; }));
 
   if (agent) {
-    var agentSectors = (agent.categories || []).filter(function (v) { return v && v !== '*'; });
-    var agentTypes = (agent.categoryKeys || []).filter(Boolean);
-    var agentBrands = (agent.brands || []).filter(Boolean);
+    var agentSectors = (agent.categories || []).map(safeLabel).filter(function (v) { return v && v !== '*'; });
+    var agentTypes = (agent.categoryKeys || []).map(safeLabel).filter(Boolean);
+    var agentBrands = (agent.brands || []).map(safeLabel).filter(Boolean);
 
     if (agentSectors.length) {
-      var secSet = new Set(agentSectors.map(function (s) { return String(s).trim().toLowerCase(); }));
-      allowedSectors = allowedSectors.filter(function (s) { return secSet.has(String(s).trim().toLowerCase()); });
+      var secSet = new Set(agentSectors.map(function (s) { return s.toLowerCase(); }));
+      allowedSectors = allowedSectors.filter(function (s) { return secSet.has(s.toLowerCase()); });
     }
     if (agentTypes.length) {
-      var typeSet = new Set(agentTypes.map(function (t) { return String(t).trim().toLowerCase(); }));
-      allowedTypes = allowedTypes.filter(function (t) { return typeSet.has(String(t).trim().toLowerCase()); });
+      var typeSet = new Set(agentTypes.map(function (t) { return t.toLowerCase(); }));
+      allowedTypes = allowedTypes.filter(function (t) { return typeSet.has(t.toLowerCase()); });
     }
     if (agentBrands.length) {
-      var brandSet = new Set(agentBrands.map(function (b) { return String(b).trim().toLowerCase(); }));
-      allowedBrands = allowedBrands.filter(function (b) { return brandSet.has(String(b).trim().toLowerCase()); });
+      var brandSet = new Set(agentBrands.map(function (b) { return b.toLowerCase(); }));
+      allowedBrands = allowedBrands.filter(function (b) { return brandSet.has(b.toLowerCase()); });
     }
   }
 
@@ -483,10 +507,10 @@ function updateAgentBanner() {
   var contactEmail = pubAgency.contact_email || ag.ordersEmail || ag.adminEmail || '';
   var contactPhone = (agent && agent.phone) || pubAgency.contact_phone || pubAgency.phone || ag.phone || '';
 
-  document.getElementById('cat-agent-banner-name').textContent = agent ? (agent.full_name || agent.name) : ag.name;
+  document.getElementById('cat-agent-banner-name').textContent = agent ? (safeLabel(agent.full_name || agent.name) || ag.name) : safeLabel(ag.name);
   var metaParts = [];
-  if (contactPhone) metaParts.push('Tel: ' + contactPhone);
-  if (contactEmail) metaParts.push(contactEmail);
+  if (contactPhone) metaParts.push('Tel: ' + safeLabel(contactPhone));
+  if (contactEmail) metaParts.push(safeLabel(contactEmail));
   document.getElementById('cat-agent-banner-meta').textContent = metaParts.length ? ('Contatto diretto: ' + metaParts.join(' • ')) : '';
 }
 
@@ -499,25 +523,32 @@ function canOrderProduct(ag, prod) {
 function renderProductCardHtml(ag, p) {
   var orderable = canOrderProduct(ag, p);
   var coverSrc = (p.covers && p.covers[0]) || 'https://placehold.co/240x320/E5E5EA/636366?text=Libro';
+  var brandLbl = safeLabel(p.brand) || 'Editore';
+  var sectorLbl = safeLabel(p.sectorCategory);
+  var typeLbl = safeLabel(p.productType);
+  var titleLbl = safeLabel(p.title);
+  var authorsLbl = safeLabel(p.authors);
+  var isbnLbl = safeLabel(p.isbn);
+
   var orderBtn = orderable
     ? '<button type="button" data-order-id="' + escAttr(p.id) + '" class="cat-order-btn text-[10px] font-extrabold text-white bg-ios-orange hover:opacity-95 px-2.5 py-1 rounded-full">Ordina</button>'
     : '';
 
   return (
     '<article data-prod-id="' + escAttr(p.id) + '" class="cat-prod-card cursor-pointer bg-white rounded-3xl border border-ios-sep p-3.5 flex gap-3 hover:border-ios-blue transition shadow-2xs">' +
-      '<img src="' + escAttr(coverSrc) + '" alt="' + escAttr(p.title) + '" class="w-20 h-28 object-cover rounded-2xl book-shadow shrink-0" />' +
+      '<img src="' + escAttr(coverSrc) + '" alt="' + escAttr(titleLbl) + '" class="w-20 h-28 object-cover rounded-2xl book-shadow shrink-0" />' +
       '<div class="min-w-0 flex-1 flex flex-col justify-between">' +
         '<div>' +
           '<div class="flex flex-wrap items-center gap-1">' +
-            '<span class="text-[10px] font-extrabold bg-blue-50 text-ios-blue px-2 py-0.5 rounded-full">' + escText(p.brand || 'Editore') + '</span>' +
-            '<span class="text-[10px] font-bold bg-ios-bg text-ios-ink px-2 py-0.5 rounded-full">' + escText(p.sectorCategory || '') + '</span>' +
-            '<span class="text-[10px] font-bold bg-amber-50 text-amber-900 px-2 py-0.5 rounded-full">' + escText(p.productType || '') + '</span>' +
+            '<span class="text-[10px] font-extrabold bg-blue-50 text-ios-blue px-2 py-0.5 rounded-full">' + escText(brandLbl) + '</span>' +
+            '<span class="text-[10px] font-bold bg-ios-bg text-ios-ink px-2 py-0.5 rounded-full">' + escText(sectorLbl) + '</span>' +
+            '<span class="text-[10px] font-bold bg-amber-50 text-amber-900 px-2 py-0.5 rounded-full">' + escText(typeLbl) + '</span>' +
           '</div>' +
-          '<h3 class="text-sm font-black text-ios-ink leading-snug line-clamp-2 mt-1">' + escText(p.title) + '</h3>' +
-          '<p class="text-[11px] text-ios-muted truncate mt-0.5">' + escText(p.authors || '') + '</p>' +
+          '<h3 class="text-sm font-black text-ios-ink leading-snug line-clamp-2 mt-1">' + escText(titleLbl) + '</h3>' +
+          '<p class="text-[11px] text-ios-muted truncate mt-0.5">' + escText(authorsLbl) + '</p>' +
         '</div>' +
         '<div class="flex items-center justify-between pt-1.5 border-t border-ios-sep">' +
-          '<span class="text-[10px] font-mono text-ios-muted">' + escText(p.isbn || '') + '</span>' +
+          '<span class="text-[10px] font-mono text-ios-muted">' + escText(isbnLbl) + '</span>' +
           orderBtn +
         '</div>' +
       '</div>' +
@@ -542,11 +573,24 @@ function renderCatalogProducts() {
   var q = (searchInput ? searchInput.value : '').trim().toLowerCase();
 
   var products = getScopedProductsForCurrentUser(ag, cat).filter(function (p) {
-    if (catalogSelectedSector !== 'Tutti' && String(p.sectorCategory || '').toLowerCase() !== String(catalogSelectedSector).toLowerCase()) return false;
-    if (catalogSelectedType !== 'Tutte' && String(p.productType || '').toLowerCase() !== String(catalogSelectedType).toLowerCase()) return false;
-    if (catalogSelectedBrand !== 'Tutti' && String(p.brand || '').toLowerCase() !== String(catalogSelectedBrand).toLowerCase()) return false;
+    var pSector = safeLabel(p.sectorCategory).toLowerCase();
+    var pType = safeLabel(p.productType).toLowerCase();
+    var pBrand = safeLabel(p.brand).toLowerCase();
+
+    if (catalogSelectedSector !== 'Tutti' && pSector !== safeLabel(catalogSelectedSector).toLowerCase()) return false;
+    if (catalogSelectedType !== 'Tutte' && pType !== safeLabel(catalogSelectedType).toLowerCase()) return false;
+    if (catalogSelectedBrand !== 'Tutti' && pBrand !== safeLabel(catalogSelectedBrand).toLowerCase()) return false;
     if (q) {
-      var hay = [p.title, p.isbn, p.authors, p.brand, p.classes, p.sectorCategory, p.productType, p.description].join(' ').toLowerCase();
+      var hay = [
+        safeLabel(p.title),
+        safeLabel(p.isbn),
+        safeLabel(p.authors),
+        safeLabel(p.brand),
+        safeLabel(p.classes),
+        safeLabel(p.sectorCategory),
+        safeLabel(p.productType),
+        safeLabel(p.description)
+      ].join(' ').toLowerCase();
       if (hay.indexOf(q) === -1) return false;
     }
     return true;
@@ -596,7 +640,7 @@ function shareFilteredCatalogView() {
     agencyId: ag.id,
     catalogId: cat ? cat.id : null,
     agentId: agent ? agent.id : null,
-    title: cat ? (ag.name + ' – ' + cat.name) : ag.name,
+    title: cat ? (safeLabel(ag.name) + ' – ' + safeLabel(cat.name)) : safeLabel(ag.name),
     url: shareUrl.toString()
   });
 }
@@ -618,7 +662,7 @@ function renderProductExternalLinks(prod) {
 
   if (has1) {
     l1.href = url1;
-    if (l1Lbl) l1Lbl.textContent = ext.link1Label || 'Link Esterno 1';
+    if (l1Lbl) l1Lbl.textContent = safeLabel(ext.link1Label) || 'Link Esterno 1';
     l1.classList.remove('hidden');
   } else {
     l1.href = '#';
@@ -627,7 +671,7 @@ function renderProductExternalLinks(prod) {
 
   if (has2) {
     l2.href = url2;
-    if (l2Lbl) l2Lbl.textContent = ext.link2Label || 'Link Esterno 2';
+    if (l2Lbl) l2Lbl.textContent = safeLabel(ext.link2Label) || 'Link Esterno 2';
     l2.classList.remove('hidden');
   } else {
     l2.href = '#';
@@ -647,13 +691,13 @@ function openProductDetail(prodId) {
   activeDetailProductId = prod.id;
   activeDetailSlideIdx = 0;
 
-  document.getElementById('detail-brand-badge').textContent = prod.brand || 'Editore';
-  document.getElementById('detail-sector-badge').textContent = prod.sectorCategory || 'Primaria';
-  document.getElementById('detail-type-badge').textContent = prod.productType || 'Scolastica';
-  document.getElementById('detail-classes-badge').textContent = prod.classes || 'Tutte le classi';
-  document.getElementById('detail-title').textContent = prod.title;
-  document.getElementById('detail-authors').textContent = prod.authors || '';
-  document.getElementById('detail-isbn').textContent = prod.isbn || '—';
+  document.getElementById('detail-brand-badge').textContent = safeLabel(prod.brand) || 'Editore';
+  document.getElementById('detail-sector-badge').textContent = safeLabel(prod.sectorCategory) || 'Primaria';
+  document.getElementById('detail-type-badge').textContent = safeLabel(prod.productType) || 'Scolastica';
+  document.getElementById('detail-classes-badge').textContent = safeLabel(prod.classes) || 'Tutte le classi';
+  document.getElementById('detail-title').textContent = safeLabel(prod.title);
+  document.getElementById('detail-authors').textContent = safeLabel(prod.authors);
+  document.getElementById('detail-isbn').textContent = safeLabel(prod.isbn) || '—';
   document.getElementById('detail-description').textContent = prod.description || '';
 
   renderProductExternalLinks(prod);
@@ -662,7 +706,7 @@ function openProductDetail(prodId) {
   document.getElementById('detail-order-cta-box').classList.toggle('hidden', !orderable);
 
   var agent = getActiveCatalogAgent() || (ag.agents && ag.agents[0]);
-  document.getElementById('detail-agent-name').textContent = agent ? (agent.full_name || agent.name) : ag.name;
+  document.getElementById('detail-agent-name').textContent = agent ? (safeLabel(agent.full_name || agent.name) || safeLabel(ag.name)) : safeLabel(ag.name);
 
   buildDetailCarousel(prod);
   renderDetailStars();
@@ -778,8 +822,8 @@ function openOrderRequestModal() {
   if (!prod || !canOrderProduct(ag, prod)) return;
   pendingOrderPhotoDataUrl = '';
   document.getElementById('order-modal-cover').src = (prod.covers && prod.covers[0]) || '';
-  document.getElementById('order-modal-title').textContent = prod.title;
-  document.getElementById('order-modal-isbn').textContent = 'ISBN: ' + (prod.isbn || '—');
+  document.getElementById('order-modal-title').textContent = safeLabel(prod.title);
+  document.getElementById('order-modal-isbn').textContent = 'ISBN: ' + (safeLabel(prod.isbn) || '—');
   document.getElementById('order-qty').value = 1;
   document.getElementById('order-school').value = '';
   document.getElementById('modal-order-request').classList.remove('hidden');
@@ -839,18 +883,18 @@ function openAgentContactModal(withBookContext) {
   var agent = getActiveCatalogAgent() || (ag.agents && ag.agents[0]);
   var pubAgency = (window.publicCatalogState && window.publicCatalogState.agency) ? window.publicCatalogState.agency : {};
 
-  var name = agent ? (agent.full_name || agent.name) : ag.name;
+  var name = agent ? (safeLabel(agent.full_name || agent.name) || safeLabel(ag.name)) : safeLabel(ag.name);
   var phone = (agent && agent.phone) || pubAgency.contact_phone || pubAgency.phone || ag.phone || '';
   var wa = (agent && agent.whatsapp) || (agent && agent.phone) || pubAgency.contact_phone || pubAgency.phone || '';
   var email = (agent && agent.email) || pubAgency.contact_email || ag.ordersEmail || ag.adminEmail || '';
 
   document.getElementById('contact-agent-name').textContent = name;
-  document.getElementById('contact-agent-zones').textContent = ag.name ? ('Agenzia: ' + ag.name) : 'Referente catalogo';
+  document.getElementById('contact-agent-zones').textContent = ag.name ? ('Agenzia: ' + safeLabel(ag.name)) : 'Referente catalogo';
 
   var bookTitle = withBookContext ? document.getElementById('detail-title').textContent : '';
   var rawMsg = bookTitle
     ? ('Buongiorno, vorrei informazioni sul testo "' + bookTitle + '".')
-    : ('Buongiorno, vorrei informazioni sul catalogo ' + ag.name + '.');
+    : ('Buongiorno, vorrei informazioni sul catalogo ' + safeLabel(ag.name) + '.');
   var msg = encodeURIComponent(rawMsg);
 
   var actionsContainer = document.getElementById('contact-agent-actions');
@@ -878,33 +922,4 @@ function openAgentContactModal(withBookContext) {
       phoneNumber: telBtn.getAttribute('data-tel') || ''
     });
   };
-  document.getElementById('modal-agent-contact').classList.remove('hidden');
-}
-
-window.getCatalogRouteParamsFromUrl = getCatalogRouteParamsFromUrl;
-window.loadPublicCatalogShareRpc = loadPublicCatalogShareRpc;
-window.loadPublicProductByRpc = loadPublicProductByRpc;
-window.submitProductCopyOrder = submitProductCopyOrder;
-window.openPublicWelcomeScreen = openPublicWelcomeScreen;
-window.enterCatalogFromWelcome = enterCatalogFromWelcome;
-window.openCatalogFromBackend = openCatalogFromBackend;
-window.returnToBackendFromPreview = returnToBackendFromPreview;
-window.openCatalogScreen = openCatalogScreen;
-window.switchCatalogViewActiveCatalog = switchCatalogViewActiveCatalog;
-window.selectCatalogSector = selectCatalogSector;
-window.selectCatalogType = selectCatalogType;
-window.selectCatalogBrand = selectCatalogBrand;
-window.renderCatalogProducts = renderCatalogProducts;
-window.shareFilteredCatalogView = shareFilteredCatalogView;
-window.openProductDetail = openProductDetail;
-window.openDirectOrderForProduct = openDirectOrderForProduct;
-window.closeProductDetail = closeProductDetail;
-window.stepDetailCarousel = stepDetailCarousel;
-window.goDetailSlide = goDetailSlide;
-window.copyDetailIsbn = copyDetailIsbn;
-window.shareSingleProduct = shareSingleProduct;
-window.rateActiveProduct = rateActiveProduct;
-window.openOrderRequestModal = openOrderRequestModal;
-window.handleOrderPhotoSelect = handleOrderPhotoSelect;
-window.submitOrderRequest = submitOrderRequest;
-window.openAgentContactModal = openAgentContactModal;
+  document.getElementBy
