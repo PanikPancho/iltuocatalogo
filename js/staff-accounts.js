@@ -35,6 +35,42 @@ async function saveStaffAccountViaEdgeFunction(staffPayload) {
   return await invokeCreateStaffUserEdgeFunction(payload);
 }
 
+async function saveStaffAccountViaEdgeFunction(staffPayload) {
+  if (typeof invokeCreateStaffUserEdgeFunction !== 'function') {
+    throw new Error('Funzione Edge create-staff-user non disponibile.');
+  }
+
+  var src = staffPayload || {};
+  var ag = typeof getCurrentAgency === 'function' ? getCurrentAgency() : null;
+  var role = src.role === 'warehouse' ? 'warehouse' : 'agent';
+  var cleanId = src.id ? String(src.id).trim() : '';
+
+  var payload = {
+    agency_id: src.agency_id || (ag && ag.id) || null,
+    role: role,
+    full_name: String(src.full_name || '').trim(),
+    email: String(src.email || '').trim().toLowerCase(),
+    is_active: src.is_active !== false,
+    avatar_url: cleanNullableText(src.avatar_url),
+    phone: cleanNullableText(src.phone),
+    whatsapp: cleanNullableText(src.whatsapp),
+    catalog_ids: Array.isArray(src.catalog_ids) ? src.catalog_ids : [],
+    brand_ids: Array.isArray(src.brand_ids) ? src.brand_ids : [],
+    sectors: Array.isArray(src.sectors) ? src.sectors : []
+  };
+
+  if (cleanId) {
+    payload.id = cleanId;
+    payload.mode = 'update';
+  }
+  if (src.password && String(src.password).trim().length >= 6) {
+    payload.password = String(src.password).trim();
+  }
+
+  return await invokeCreateStaffUserEdgeFunction(payload);
+}
+
+
 async function setStaffAccountActiveState(profileId, isActive) {
   if (!profileId) throw new Error('ID profilo staff non valido.');
   if (typeof updateTeamMemberProfile !== 'function') {
